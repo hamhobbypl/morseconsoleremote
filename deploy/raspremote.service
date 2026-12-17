@@ -1,0 +1,20 @@
+[Unit]
+Description=MorseCONSOLE Remote for FT-710
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=raspremote
+SupplementaryGroups=dialout audio plugdev
+WorkingDirectory=/opt/raspremote
+ExecStart=/bin/sh /opt/raspremote/run.sh /etc/raspremote/remote.json
+Restart=on-failure
+RestartSec=3
+KillSignal=SIGINT
+TimeoutStopSec=15
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target
+

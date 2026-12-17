@@ -1,0 +1,17 @@
+[Unit]
+Description=RaspRemote GPIO CW keyer
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=raspremote
+SupplementaryGroups=gpio
+ExecStart=/usr/bin/python3 /opt/raspremote/keyer/server.py /etc/raspremote/keyer.json
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target
+

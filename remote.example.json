@@ -1,0 +1,15 @@
+{
+  "bind": "127.0.0.1",
+  "port": 53711,
+  "code": "",
+  "cat": "/dev/ttyUSB0",
+  "baud": 38400,
+  "stopBits": 2,
+  "audio": "plughw:CARD=CODEC,DEV=0",
+  "rf": false,
+  "rbnConfig": "rbn.cfg",
+  "allowPower": false
+}
+
+
+

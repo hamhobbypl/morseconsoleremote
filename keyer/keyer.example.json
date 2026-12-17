@@ -1,0 +1,9 @@
+{
+  "bind": "127.0.0.1",
+  "port": 7373,
+  "remoteConfig": "remote.json",
+  "chip": "/dev/gpiochip0",
+  "gpio": 17,
+  "dryRun": true
+}
+
