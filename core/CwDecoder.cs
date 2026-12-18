@@ -74,7 +74,32 @@ public sealed class CwDecoder {
     public CwStatus Snapshot(){CwStatus status;lock(gate)status=RawStatus();return FormatStatus(status);}
     readonly object displayGate=new object();
     string displayPending,displayRaw="",displayText="",displayFormattedRaw="";bool displayBusy;int displayEpoch;
-    QsoCallMemory displayMemory=new QsoCallMemory();int displayMemoryEpoch=-1;
+    LiveFormatter displayFormatter=new LiveFormatter();int displayMemoryEpoch=-1;
+    // Owned by the display worker. Keep recent context for corrections without
+    // running the entire repair pipeline on the full recording for every letter.
+    internal sealed class LiveFormatter {
+        readonly QsoCallMemory memory=new QsoCallMemory();
+        string prefix="",formatted="";
+        string FormatPart(string raw){
+            string result=CwReadability.Format(raw,memory);
+            // The next raw letter can arrive before its formatted version.
+            if(raw.EndsWith(" ",StringComparison.Ordinal) && !result.EndsWith(" ",StringComparison.Ordinal))result+=" ";
+            return result;
+        }
+        public string Format(string raw){
+            if(!raw.StartsWith(prefix,StringComparison.Ordinal))prefix=formatted="";
+            int start=prefix.Length;
+            if(raw.Length-start>1024){
+                int cut=raw.LastIndexOf(' ',raw.Length-512)+1;
+                if(cut>start){
+                    formatted+=FormatPart(raw.Substring(start,cut-start));
+                    prefix=raw.Substring(0,cut);
+                    start=cut;
+                }
+            }
+            return formatted+FormatPart(raw.Substring(start));
+        }
+    }
     // The UI only publishes the newest raw text and reads a completed result.
     // One worker coalesces updates, so a slow repair never queues old UI frames.
     public CwStatus TrySnapshot(){
@@ -94,9 +119,9 @@ public sealed class CwDecoder {
     void FormatDisplay(){
         while(true){string raw;int epoch;
             lock(displayGate){if(displayPending==null){displayBusy=false;return;}raw=displayPending;displayPending=null;epoch=displayEpoch;}
-            if(epoch!=displayMemoryEpoch){displayMemory=new QsoCallMemory();displayMemoryEpoch=epoch;}
+            if(epoch!=displayMemoryEpoch){displayFormatter=new LiveFormatter();displayMemoryEpoch=epoch;}
             string result;
-            try{result=CwReadability.Format(raw,displayMemory);}catch(Exception){result=raw;}
+            try{result=displayFormatter.Format(raw);}catch(Exception){result=raw;}
             lock(displayGate){if(epoch==displayEpoch){displayText=result;displayFormattedRaw=raw;}}
         }
     }

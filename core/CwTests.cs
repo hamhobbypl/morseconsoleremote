@@ -44,6 +44,12 @@ public static class CwTests {
         if(actual.Trim()!=expected)throw new Exception("CW FAIL "+name+": expected ["+expected+"], got ["+actual+"]");w.WriteLine("PASS CW: "+name+" = "+actual.Trim());
     }
     public static void Run(TextWriter w){
+        var live=new CwDecoder.LiveFormatter();
+        Equal("Live boundary before pending letter",live.Format("CQDE ")+"S","CQ DE S",w);
+        string history=String.Concat(Enumerable.Repeat("CQ DE SP1ABC 599 TEST ",100));
+        if(live.Format(history)!=history || live.Format(history+"CQDE ")!=history+"CQ DE ")
+            throw new Exception("CW FAIL live history boundary");
+        Equal("Live history replaced",live.Format("RST599 ")+"K","RST 599 K",w);
         const string phrase="CQ CQ DE SP1ABC 599 TEST /?";
         foreach(int speed in new[]{8,12,20,30,40}){
             var decoder=new CwDecoder();decoder.Configure(600,speed,false,-40,true);decoder.SetActive(true);
@@ -110,16 +116,19 @@ public static class CwTests {
         foreach(string call in new[]{"SP1ABC","RC6U","K1A","3D2RR","4U1UN","SP100TEST","EA8/SP1ABC/P","SP1ABC/MM"}){
             if(CwTokens.Scan(call).Count!=1 || CwTokens.Scan(call)[0].Kind!=CwTokenKind.Callsign)throw new Exception("Callsign color missing: "+call);
         }
-        foreach(string ordinary in new[]{"CQ","DE","TEST","599","73","QXX","ABC123","123ABC"})if(CwTokens.Scan(ordinary).Count!=0)throw new Exception("False token color: "+ordinary);
+        if(CwTokens.Scan("599").Single().Kind!=CwTokenKind.Report)throw new Exception("Missing report color");
+        foreach(string ordinary in new[]{"CQ","DE","TEST","73","QXX","ABC123","123ABC"})if(CwTokens.Scan(ordinary).Count!=0)throw new Exception("False token color: "+ordinary);
         var colored=CwTokens.Scan("CQ DE SP1ABC/P QTH QRL? <AR><SK> [SP1ABC]");
         if(colored.Count!=6 || colored.Count(t=>t.Kind==CwTokenKind.Prosign)!=2 || colored.Count(t=>t.Kind==CwTokenKind.QCode)!=2 || colored.Last().Kind!=CwTokenKind.Uncertain)throw new Exception("Mixed token colors or uncertain-span precedence failed");
         w.WriteLine("PASS CW: callsigns, portable suffixes, Q codes, prosigns, uncertain spans and negative tokens");
+#if !HEADLESS
         using(var view=new CwTextView()){
             view.CreateControl();view.UpdateText("SP1ABC QTH <SK> [SP1ABC]");
             foreach(var token in CwTokens.Scan(view.Text)){view.Select(token.Start,token.Length);if(view.SelectionColor.ToArgb()!=CwTokens.ColorFor(token.Kind).ToArgb())throw new Exception("Rich text color mismatch");}
             view.Select(0,6);view.UpdateText("SP1ABC QTH <SK> [SP1ABC] CQ");if(view.SelectionStart!=0 || view.SelectionLength!=6 || view.SelectedText!="SP1ABC")throw new Exception("Incoming text disrupted selection");
             Equal("Plain text retained for copying",view.Text,"SP1ABC QTH <SK> [SP1ABC] CQ",w);
         }
+#endif
         foreach(var speeds in new[]{new[]{40,10},new[]{10,40},new[]{30,12}}){
             var switched=new CwDecoder();switched.Configure(600,20,true,-40,true);switched.SetActive(true);
             Feed(switched,new Generator().Encode("CQ CQ DE SP1ABC TEST",speeds[0]),false);

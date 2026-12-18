@@ -51,6 +51,10 @@ Sterowanie przechodzi przez istniejące kolejki CAT. Strojenie i zmiany ustawie�
 - aHz, bHz: częstotliwości w Hz. vfo: A/B. split: boolean. mode: kod CAT jako napis, 3 dla CW-U, 7 dla CW-L.
 - tx: liczba z CAT, 0 to RX. meter: surowy S-meter. filterHz: szerokość CW w Hz. rfWatts: zadana moc. powerRaw i swrRaw: surowe odczyty mierników TX, mogą przedstawiać ostatni odczyt. Wartość -1 oznacza niedostępny pomiar. Pola CAT mają null przy braku świeżego stanu.
 - decoded: końcówka tekstu dekodera, do 2048 jednostek UTF-16. Aktualizuj jako snapshot.
+- Opcjonalne pola RBN w odpowiedzi `state` od wersji klienta 0.8
+  - `rbnStatus` przyjmuje OFF, WAIT, LIVE lub OFFLINE. `rbnFresh` podaje liczbę znaków z ostatnich 120 sekund, a `rbnNear` liczbę z nich w granicach ±200 Hz od aktywnego VFO.
+  - `rbnEnabled` oznacza, że serwer obsługuje korektę dla bieżącego odbioru CW. Klient nie powinien wtedy powtarzać korekty lokalnie.
+  - `rbnMarks` zawiera rozdzielone spacjami pary `odległość:znak`. Dla `CQ SP1ABC ` wpis `7:SP1ABC` wskazuje początek znaku siedem jednostek UTF-16 przed końcem tekstu. Przed wyróżnieniem sprawdź zgodność znaku z tekstem. Korekta RBN jest sugestią, a nie potwierdzeniem odbioru.
 
 ## Widmo i wodospad
 

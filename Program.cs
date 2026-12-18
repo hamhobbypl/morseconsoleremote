@@ -25,7 +25,25 @@ sealed class Host : IDisposable {
     long assistFrequency;
     int assistStart;
     string assistPrevious="";
-    volatile string decodedText="";
+    sealed class DecodeFrame {
+        public string Text="",Status="OFF",Marks="";
+        public int Fresh,Near;
+        public bool Enabled;
+        public void SetText(string text){
+            text=Regex.Replace(text,@"\[([^\]]*)(?:\]|$)","$1");
+            // Count from the end so clipping the API or clearing the client preserves positions.
+            int removed=0;
+            Text=Regex.Replace(text,"\u0001([A-Z0-9/]+)\u0002",m=>{
+                Marks+=(m.Index-removed)+":"+m.Groups[1].Value+" ";
+                removed+=2;
+                return m.Groups[1].Value;
+            });
+            int length=Text.Length;
+            Marks=Regex.Replace(Marks,@"(\d+):",m=>(length-int.Parse(m.Groups[1].Value))+":");
+            if(length>2048)Text=Text.Substring(length-2048);
+        }
+    }
+    volatile DecodeFrame decodedFrame=new DecodeFrame();
     volatile CwStatus decoderStatus;
     readonly CwDecoder decoder=new CwDecoder();
     readonly RemoteServer server;
@@ -71,12 +89,22 @@ sealed class Host : IDisposable {
                 assistFrequency=frequency;
             }
             assistPrevious=text;
-            if(rbn!=null&&frequency>0&&rx&&(state.Mode=="3"||state.Mode=="7")){
+            var frame=new DecodeFrame();
+            if(rbn!=null){
+                var spots=rbn.Snapshot();
+                frame.Fresh=spots.Length;
+                string status=rbn.Status;
+                frame.Status=status.StartsWith("RBN live")?(spots.Length>0?"LIVE":"WAIT"):status.Contains("offline")?"OFFLINE":"WAIT";
+                foreach(var spot in spots)if(Math.Abs(spot.Frequency-frequency)<=RbnCallAssist.RadiusHz)frame.Near++;
+                frame.Enabled=frequency>0&&rx&&(state.Mode=="3"||state.Mode=="7");
+                if(frame.Enabled){
                 int start=Math.Min(assistStart,text.Length);
                 while(start>0&&start<text.Length&&!char.IsWhiteSpace(text[start-1]))start++;
-                text=text.Substring(0,start)+rbnAssist.Format(text.Substring(start),rbn.Snapshot(),frequency,DateTime.UtcNow);
+                text=text.Substring(0,start)+rbnAssist.Format(text.Substring(start),spots,frequency,DateTime.UtcNow,true);
+                }
             }
-            decodedText=Regex.Replace(text,@"\[([^\]]*)(?:\]|$)","$1");
+            frame.SetText(text);
+            decodedFrame=frame;
         } finally {Monitor.Exit(decodeGate);}
     }
     void ConsumeAudio(short[] pcm){
@@ -124,8 +152,7 @@ sealed class Host : IDisposable {
             return decoderStatus;
         }
         if(op=="state"){
-            string decoded=decodedText;
-            if(decoded.Length>2048)decoded=decoded.Substring(decoded.Length-2048);
+            var frame=decodedFrame;
             return new {
                 version=1,online,power=rig.Connected?"on":rig.Standby?"off":"unknown",
                 busy=rig.PowerPending||rig.Busy,allowPower=config.allowPower,
@@ -137,7 +164,8 @@ sealed class Host : IDisposable {
                 filterHz=online?(int?)state.Width:null,rfWatts=online?(int?)rig.PowerSetting:null,
                 spanIndex=online?(int?)state.Span:null,preamp=online?(int?)rig.PreampSetting:null,
                 scopeMode=online?(int?)rig.ScopeModeSetting:null,
-                powerRaw=online?(int?)rig.PowerRaw:null,swrRaw=online?(int?)rig.SwrRaw:null,decoded
+                powerRaw=online?(int?)rig.PowerRaw:null,swrRaw=online?(int?)rig.SwrRaw:null,decoded=frame.Text,
+                rbnStatus=frame.Status,rbnFresh=frame.Fresh,rbnNear=frame.Near,rbnEnabled=frame.Enabled,rbnMarks=frame.Marks
             };
         }
         if(op=="spectrum"){

@@ -5,9 +5,10 @@ public sealed class RbnCallAssist {
  static readonly Regex token=new Regex(@"(?<![A-Z0-9/])(?:[A-Z0-9/]|\[[A-Z0-9/]+\])+(?![A-Z0-9/])",RegexOptions.Compiled);
  public string Details{get;private set;}
  public static bool OneError(string a,string b){if(Math.Abs(a.Length-b.Length)>1)return false;int i=0,j=0,errors=0;while(i<a.Length && j<b.Length){if(a[i]==b[j]){i++;j++;continue;}if(++errors>1)return false;if(a.Length>=b.Length)i++;if(b.Length>=a.Length)j++;}return errors+a.Length-i+b.Length-j==1;}
- public string Format(string text,CwSpot[] spots,long frequency,DateTime now){
+ public const int RadiusHz=200;
+ public string Format(string text,CwSpot[] spots,long frequency,DateTime now,bool mark=false){
   Details="";if(String.IsNullOrEmpty(text) || frequency<=0)return text;
-  var calls=spots.Where(s=>s!=null && s.IsFresh(now) && Math.Abs(s.Frequency-frequency)<=100 && CwTokens.IsCallsign(s.Call)).Select(s=>s.Call.ToUpperInvariant()).Distinct().ToArray();
+  var calls=spots.Where(s=>s!=null && s.IsFresh(now) && Math.Abs(s.Frequency-frequency)<=RadiusHz && CwTokens.IsCallsign(s.Call)).Select(s=>s.Call.ToUpperInvariant()).Distinct().ToArray();
   if(calls.Length==0)return text;
   int start=Math.Max(0,text.Length-1200);while(start>0 && start<text.Length && !Char.IsWhiteSpace(text[start-1]))start++;
   var replacements=new Dictionary<int,string>();var notes=new List<string>();
@@ -41,7 +42,12 @@ public sealed class RbnCallAssist {
   foreach(var pair in hits){if(pair.Value.Count<2)continue;foreach(var m in pair.Value){replacements[m.Index]=pair.Key;string note=m.Value+" → "+pair.Key;if(!notes.Contains(note))notes.Add(note);}}
   if(replacements.Count==0)return text;
   Details="RBN-assisted callsign (not confirmed by audio): "+String.Join("; ",notes.ToArray());
-  return token.Replace(text,m=>replacements.ContainsKey(m.Index)?replacements[m.Index]:m.Value);
+  return token.Replace(text,m=>{
+   string value;
+   if(!replacements.TryGetValue(m.Index,out value))return m.Value;
+   if(!mark)return value;
+   return String.Join(" ",value.Split(' ').Select(part=>calls.Contains(part)?"\u0001"+part+"\u0002":part));
+  });
  }
 }
 }
