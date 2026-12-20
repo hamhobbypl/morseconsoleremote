@@ -14,6 +14,7 @@ sealed class PiRadio : IDisposable {
     public volatile bool Connected,Standby,Busy,PowerPending;
     public volatile int PowerSetting=-1,PreampSetting=-1,ScopeModeSetting=-1,PowerRaw=-1,SwrRaw=-1;
     public volatile RadioState State;
+    public volatile string RadioId;
     public PiRadio(string port,int baud,int stopBits) {
         this.port=port;this.baud=baud;this.stopBits=stopBits;
         worker=new Thread(Run){IsBackground=true,Name="FT-710 CAT"};
@@ -30,7 +31,7 @@ sealed class PiRadio : IDisposable {
             Queue((protocol,cat)=>{
                 try {
                     if(on&&!Connected) {
-                        protocol.PowerOnRig(()=>stopping,Thread.Sleep);
+                        RadioId=protocol.PowerOnRig(()=>stopping,Thread.Sleep);
                         Connected=true;Standby=false;
                     } else if(!on&&Connected) {
                         protocol.PowerOffRig();
@@ -56,7 +57,7 @@ sealed class PiRadio : IDisposable {
                             finally {Busy=false;}
                         }
                         if(!Connected&&!Standby&&DateTime.UtcNow>=nextIdentify) {
-                            try {protocol.Identify();Connected=true;}
+                            try {RadioId=protocol.Identify();Connected=true;}
                             catch(TimeoutException) {}
                             nextIdentify=DateTime.UtcNow.AddSeconds(1);
                         }

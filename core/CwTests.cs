@@ -51,14 +51,22 @@ public static class CwTests {
     }
     static void TestRadioIdentification(TextWriter w){
         foreach(string id in new[]{"ID0800;","ID0761;"}){
-            var cat=new IdentificationCat(id);new RadioProtocol(cat,RadioProfile.All[0],0).Identify();
-            if(cat.LastCommand!="ID;")throw new Exception("CAT FAIL identification command was not ID;");
+            var cat=new IdentificationCat(id);string radioId=new RadioProtocol(cat,RadioProfile.All[0],0).Identify();
+            if(cat.LastCommand!="ID;"||radioId!=id.Substring(2,4))throw new Exception("CAT FAIL identification command or returned ID");
         }
         bool rejected=false;
         try{new RadioProtocol(new IdentificationCat("ID0000;"),RadioProfile.All[0],0).Identify();}
         catch(IOException){rejected=true;}
         if(!rejected)throw new Exception("CAT FAIL unsupported radio ID was accepted");
         w.WriteLine("PASS CAT: accepts IDs 0800 and 0761; rejects unsupported IDs");
+    }
+    static void TestRfTransportSelection(TextWriter w){
+        if(Ft710Rf.ResolveTransport("auto","0800")!="usbCdc"||
+            Ft710Rf.ResolveTransport("auto","0761")!="ft4222"||
+            Ft710Rf.ResolveTransport("ft4222","0800")!="ft4222"||
+            Ft710Rf.ResolveTransport("rawUsb","0761")!="rawUsb")
+            throw new Exception("RF FAIL radio-ID transport selection or explicit override");
+        w.WriteLine("PASS RF: auto routes ID 0800 to USB CDC and ID 0761 to FT4222; explicit transports override");
     }
     static byte[] BuildRfPacket(bool zeroTrailer,bool fourByteFrequency=false,int spanCode=4){
         var packet=new byte[4096];packet[2917]=4;packet[2932]=(byte)spanCode;
@@ -97,6 +105,7 @@ public static class CwTests {
     }
     public static void Run(TextWriter w){
         TestRadioIdentification(w);
+        TestRfTransportSelection(w);
         TestRawRfStream(w);
         TestFramedRfStream(w);
         TestLegacyRfPacket(w);

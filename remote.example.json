@@ -7,7 +7,7 @@
   "stopBits": 2,
   "audio": "plughw:CARD=CODEC,DEV=0",
   "rf": false,
-  "rfTransport": "ft4222",
+  "rfTransport": "auto",
   "rfUsbDevice": "/dev/ttyACM0",
   "rfUsbBaud": 1000000,
   "rbnConfig": "rbn.cfg",
