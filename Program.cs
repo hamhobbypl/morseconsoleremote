@@ -11,7 +11,7 @@ namespace FT710Local {
 sealed class Config {
     public string bind="127.0.0.1", code="", cat="/dev/ttyUSB0", audio="plughw:CARD=CODEC,DEV=0";
     public int port=53711,baud=38400,stopBits=2;
-    public string rbnConfig="rbn.cfg", keyerConfig="keyer.json",rfTransport="ft4222",rfUsbDevice="/dev/ttyACM0";
+    public string rbnConfig="rbn.cfg", keyerConfig="keyer.json",rfTransport="auto",rfUsbDevice="/dev/ttyACM0";
     public int rfUsbBaud=1000000;
     public bool allowPower=false,rf=true;
 }
@@ -72,8 +72,9 @@ sealed class Host : IDisposable {
         var state=rig.State;
         bool rx=state!=null&&state.Tx==0;
         if(rf!=null){
+            rf.SetRadioId(rig.RadioId);
             rf.PauseForTx(rig.Standby||rig.PowerPending||state!=null&&state.Tx!=0);
-            if(rx&&(state.Vfo=="0"||config.rfTransport!="ft4222"&&state.Vfo=="1"))
+            if(rx&&(state.Vfo=="0"||rf.ActiveTransport!="ft4222"&&state.Vfo=="1"))
                 rf.SetCatScopeHint(state.Span,state.Vfo=="0"?state.A:state.B,rig.ScopeModeSetting);
             else rf.SetCatScopeHint(-1,0,-1);
         }
@@ -284,8 +285,8 @@ static class Program {
                 !Regex.IsMatch(config.audio??"",@"\A[A-Za-z0-9_:,=.\-]+\z")||
                 string.IsNullOrWhiteSpace(config.cat)||config.baud<=0||(config.stopBits!=1&&config.stopBits!=2))
                 throw new ArgumentException("Invalid remote.json. Check pairing code, ports and devices.");
-            if(config.rfTransport!="ft4222"&&config.rfTransport!="usbCdc"&&config.rfTransport!="rawUsb")
-                throw new ArgumentException("rfTransport must be ft4222, usbCdc, or rawUsb.");
+            if(config.rfTransport!="auto"&&config.rfTransport!="ft4222"&&config.rfTransport!="usbCdc"&&config.rfTransport!="rawUsb")
+                throw new ArgumentException("rfTransport must be auto, ft4222, usbCdc, or rawUsb.");
             if(config.rf&&config.rfTransport!="ft4222"&&
                 (string.IsNullOrWhiteSpace(config.rfUsbDevice)||config.rfUsbBaud<1200||config.rfUsbBaud>4000000))
                 throw new ArgumentException("USB CDC RF requires a device path and baud rate from 1200 to 4000000.");

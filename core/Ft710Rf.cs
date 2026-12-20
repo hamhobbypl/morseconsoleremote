@@ -117,14 +117,25 @@ public sealed class Ft710Rf : IDisposable {
     readonly object gate=new object();readonly AutoResetEvent wake=new AutoResetEvent(false);readonly Thread worker;
     sealed class CatScopeHint {public int Span,Mode;public long Frequency;public DateTime At;}
     readonly string rfTransport,rawUsbDevice;readonly int rawUsbBaud;
+    volatile string activeTransport;
     volatile CatScopeHint catHint;
     public void SetCatScopeHint(int span,long frequency,int mode){catHint=span>=0&&span<10&&frequency>=30000&&frequency<=75000000?new CatScopeHint{Span=span,Frequency=frequency,Mode=mode,At=DateTime.UtcNow}:null;}
     volatile bool enabled,stopped,tx;RfFrame latest;string status="RF inactive";long version;
     static void Log(string text){DeviceDiagnostics.Write("rf-diagnostics.log",text);}public static int NextDivider(int divider){return divider>=6||divider<3?3:divider+1;}
-    public Ft710Rf(string transport,string device,int baud){rfTransport=transport;rawUsbDevice=device;rawUsbBaud=baud;Log("START version="+typeof(Ft710Rf).Assembly.GetName().Version+" OS="+Environment.OSVersion+" culture="+System.Globalization.CultureInfo.CurrentCulture.Name+" source="+transport+" savedDivider="+ReadDivider());worker=new Thread(Run){IsBackground=true,Name="710 RF spectrum"};worker.Start();}
+    public Ft710Rf(string transport,string device,int baud){rfTransport=transport;activeTransport=transport=="auto"?"ft4222":transport;rawUsbDevice=device;rawUsbBaud=baud;Log("START version="+typeof(Ft710Rf).Assembly.GetName().Version+" OS="+Environment.OSVersion+" culture="+System.Globalization.CultureInfo.CurrentCulture.Name+" source="+transport+" savedDivider="+ReadDivider());worker=new Thread(Run){IsBackground=true,Name="710 RF spectrum"};worker.Start();}
+    internal static string ResolveTransport(string configured,string radioId){if(configured!="auto")return configured;return radioId=="0800"?"usbCdc":"ft4222";}
+    public void SetRadioId(string radioId){
+        string selected=ResolveTransport(rfTransport,radioId);
+        lock(gate){
+            if(stopped||selected==activeTransport)return;
+            activeTransport=selected;latest=null;version++;status="Switching RF to "+selected;wake.Set();
+        }
+        Log("TRANSPORT radioId="+radioId+" source="+selected);
+    }
     public void Enable(bool value){lock(gate){if(stopped)return;enabled=value;if(!value){latest=null;status="RF inactive";}wake.Set();}}
     public void PauseForTx(bool value){tx=value;}
     public string Status {get{lock(gate)return status;}}
+    public string ActiveTransport {get{return activeTransport;}}
     public RfFrame ReadLatest(){lock(gate)return latest;}
     public RfFrame Read(ref long seen){lock(gate){if(version==seen)return null;seen=version;return latest;}}
     void State(string value){bool changed;lock(gate){changed=status!=value;status=value;}if(changed)Log("STATE "+value);}
@@ -133,8 +144,14 @@ public sealed class Ft710Rf : IDisposable {
     int ReadDivider(){try{int value;if(int.TryParse(File.ReadAllText(usbConfig).Trim(),out value) && value>=3 && value<=6)return value;}catch{}return 4;}
     void SaveDivider(int divider){try{File.WriteAllText(usbConfig,divider.ToString());}catch{}}
     public int Reconnects {get;private set;}public string LastError {get;private set;}
-    void Run(){if(rfTransport=="rawUsb"||rfTransport=="usbCdc"){RunUsbCdc();return;}IntPtr handle=IntPtr.Zero;bool loaded=false,confirmed=false,saved=false;int divider=ReadDivider(),valid=0;var bytes=new byte[4096];var assembler=new RfFrameAssembler();var health=new RfReceiveHealth();DateTime good=DateTime.UtcNow,opened=good,nextStats=good;long reads=0,receivedBytes=0,empty=0;bool sampled=false;
+    void Run(){
         try{while(!stopped){
+            string transport=activeTransport;
+            if(transport=="rawUsb"||transport=="usbCdc")RunUsbCdc(transport);else RunFt4222();
+        }}finally{lock(gate){stopped=true;enabled=false;wake.Dispose();}}
+    }
+    void RunFt4222(){IntPtr handle=IntPtr.Zero;bool loaded=false,confirmed=false,saved=false;int divider=ReadDivider(),valid=0;var bytes=new byte[4096];var assembler=new RfFrameAssembler();var health=new RfReceiveHealth();DateTime good=DateTime.UtcNow,opened=good,nextStats=good;long reads=0,receivedBytes=0,empty=0;bool sampled=false;
+        try{while(!stopped&&activeTransport=="ft4222"){
             if(!enabled || tx){Close(ref handle);assembler.Clear();if(tx && enabled)State("RF paused during TX");wake.WaitOne(50);continue;}
             try{
                 if(!loaded){loaded=true;}
@@ -149,20 +166,20 @@ public sealed class Ft710Rf : IDisposable {
                 var hint=catHint;bool hintFresh=hint!=null&&(DateTime.UtcNow-hint.At).TotalSeconds<2;
                 RfFrame frame=code==0 && count>0?assembler.Feed(bytes,count,hintFresh?hint.Span:-1,hintFresh?hint.Frequency:0):null;health.Observe(DateTime.UtcNow,assembler.SyncCandidates);
                 if(frame!=null){good=DateTime.UtcNow;valid++;if(valid>=3&&!confirmed){confirmed=true;Log("SYNCHRONIZED divider="+divider+" frequency="+frame.Frequency+" span="+frame.SpanHz);}
-                    if(confirmed)lock(gate){if(enabled && !tx){latest=frame;version++;status="RF FT4222";}}
+                    if(confirmed)lock(gate){if(enabled&&!tx&&activeTransport=="ft4222"){latest=frame;version++;status="RF FT4222";}}
                     if(!saved && valid>=30 && (DateTime.UtcNow-opened).TotalSeconds>=2){SaveDivider(divider);saved=true;}
                 }else if(health.Stalled(DateTime.UtcNow,confirmed))throw new IOException("No synchronized RF frames: check SCU-LAN10 and USB");
                 else if((DateTime.UtcNow-good).TotalSeconds>=3&&health.SyncAge(DateTime.UtcNow)<1){LastError="RF USB synchronized, unsupported metadata: "+assembler.LastRejected;State("RF USB synchronized · unsupported metadata");}
                 wake.WaitOne(frame==null?2:4);
             }catch(Exception e){LastError=e.Message;Reconnects++;Log("ERROR reconnect="+Reconnects+" divider="+divider+" "+e.ToString());if(handle!=IntPtr.Zero)divider=NextDivider(divider);Close(ref handle);assembler.Clear();State(e is DllNotFoundException?"FTDI driver missing":e.Message);wake.WaitOne(1500);}
-        }}finally{Close(ref handle);lock(gate){stopped=true;enabled=false;wake.Dispose();}}
+        }}finally{Close(ref handle);}
     }
-    void RunUsbCdc(){
-        bool raw=rfTransport=="rawUsb";SerialPort port=null;var bytes=new byte[4096];
+    void RunUsbCdc(string transport){
+        bool raw=transport=="rawUsb";SerialPort port=null;var bytes=new byte[4096];
         // MODE_DIAG=2 keeps the SPI's zero-filled 16-byte trailer for raw-stream resynchronization.
         var assembler=new RfFrameAssembler(raw,true,raw);var health=new RfReceiveHealth();
         DateTime good=DateTime.UtcNow,nextStats=good;long reads=0,receivedBytes=0,empty=0;int valid=0;bool confirmed=false,sampled=false;
-        try{while(!stopped){
+        try{while(!stopped&&activeTransport==transport){
             if(!enabled||tx){CloseRaw(ref port);assembler.Clear();if(tx&&enabled)State("RF paused during TX");wake.WaitOne(50);continue;}
             try{
                 if(port==null){
@@ -185,7 +202,7 @@ public sealed class Ft710Rf : IDisposable {
                 if(frame!=null){
                     valid++;good=DateTime.UtcNow;
                     if(valid>=3&&!confirmed){confirmed=true;Log("SYNCHRONIZED USB CDC frequency="+frame.Frequency+" span="+frame.SpanHz);}
-                    if(confirmed)lock(gate){if(enabled&&!tx){latest=frame;version++;status=raw?"RF raw USB CDC":"RF USB CDC";}}
+                    if(confirmed)lock(gate){if(enabled&&!tx&&activeTransport==transport){latest=frame;version++;status=raw?"RF raw USB CDC":"RF USB CDC";}}
                 }else if(health.Stalled(DateTime.UtcNow,confirmed))throw new IOException("No synchronized RF frames: check the USB CDC bridge");
                 else if((DateTime.UtcNow-good).TotalSeconds>=3&&health.SyncAge(DateTime.UtcNow)<1){
                     LastError="RF USB synchronized, unsupported metadata: "+assembler.LastRejected;
@@ -195,7 +212,7 @@ public sealed class Ft710Rf : IDisposable {
             }catch(Exception e){
                 LastError=e.Message;Reconnects++;Log("USB CDC ERROR reconnect="+Reconnects+" "+e.ToString());CloseRaw(ref port);assembler.Clear();State(e.Message);wake.WaitOne(1500);
             }
-        }}finally{CloseRaw(ref port);lock(gate){stopped=true;enabled=false;wake.Dispose();}}
+        }}finally{CloseRaw(ref port);}
     }
     static void CloseRaw(ref SerialPort port){if(port==null)return;try{port.Close();}catch{}try{port.Dispose();}catch{}port=null;}
     static void Close(ref IntPtr h){if(h==IntPtr.Zero)return;try{FT4222_UnInitialize(h);}catch{}try{FT_Close(h);}catch{}h=IntPtr.Zero;}
