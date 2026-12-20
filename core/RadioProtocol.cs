@@ -18,7 +18,7 @@ public sealed class RadioProtocol {
  public int ReadBreakIn(){return Read("BI;",@"^BI[01];$")[2]-48;}public void SetBreakIn(bool enabled){if(Transmit()!=0)throw new InvalidOperationException("BK-IN change skipped: radio is transmitting.");io.Write(enabled?"BI1;":"BI0;");if(ReadBreakIn()!=(enabled?1:0))throw new IOException("Radio did not confirm BK-IN.");}
  public int ReadKeyerSpeed(){int wpm=int.Parse(Read("KS;",@"^KS\d{3};$").Substring(2,3),CultureInfo.InvariantCulture);if(wpm<4||wpm>60)throw new IOException("Invalid radio keyer speed.");return wpm;}
  public void SetKeyerSpeed(int wpm){if(wpm<4||wpm>60)throw new ArgumentOutOfRangeException("wpm");if(Transmit()!=0)throw new InvalidOperationException("Keyer speed change skipped: radio is transmitting.");string command="KS"+wpm.ToString("D3",CultureInfo.InvariantCulture)+";";io.Write(command);if(Read("KS;",@"^KS\d{3};$")!=command)throw new IOException("Radio did not confirm keyer speed.");}
- public void Identify(){string reply=io.Query("ID;","ID");if(reply!="ID0800;")throw new IOException("MorseCONSOLE requires 710; radio reports "+reply);}
+ public void Identify(){string reply=io.Query("ID;","ID");if(reply!="ID0800;"&&reply!="ID0761;")throw new IOException("MorseCONSOLE supports radio IDs 0800 and 0761; radio reports "+reply);}
  public int Transmit(){return int.Parse(Read("TX;",@"^TX[012];$").Substring(2,1));}
  public long Frequency(string vfo){if(vfo!="FA" && vfo!="FB")throw new ArgumentException("Invalid VFO.");return long.Parse(Read(vfo+";","^"+vfo+@"\d{9};$").Substring(2,9));}
  public int ReadScopeMode(){string reply=Read("SS06;",@"^SS06[0-9A]0000;$");int mode=reply[4]=='A'?10:reply[4]-'0';if(mode==5||mode==8)throw new IOException("Unsupported scope mode.");return mode;}

@@ -6,8 +6,8 @@ Instrukcja budowy samodzielnego serwera stacji z Raspberry Pi 3 Model B+, Ethern
 
 | Tor | Połączenie z radiem | Funkcja |
 | --- | --- | --- |
-| CAT | USB, CP2105 Enhanced | Odczyt i sterowanie radiem, w tym VFO, BK-IN i opcjonalnie zasilanie |
-| Widmo RF | USB, FT4222 | Serwer zwraca najnowszą ramkę na żądanie. Odbiornik buduje wodospad z kolejnych ramek |
+| CAT | USB, CP2105 Enhanced | Akceptuje identyfikatory `ID0800;` i `ID0761;`; odczyt i sterowanie radiem, w tym VFO, BK-IN i opcjonalnie zasilanie |
+| Widmo RF | USB, FT4222 lub USB CDC raw SPI | Serwer zwraca najnowszą ramkę na żądanie. Odbiornik buduje wodospad z kolejnych ramek |
 | Audio RX | USB Audio, ALSA | Odbiór mono 48 kHz, dekodowanie CW na Pi, strumień Opus lub PCM do odbiornika |
 | Kluczowanie CW | GPIO17 przez izolowany interfejs do KEY | Osobna usługa wykonuje polecenia kluczowania. Audio RX jest jednokierunkowe |
 
@@ -53,6 +53,7 @@ ls -l /dev/gpiochip0
 
 - **CAT** — znajdź CP2105 Dual UART Bridge (10c4:ea70). W stacji referencyjnej Enhanced ma końcówkę `-if00-port0`. Skopiuj pełną ścieżkę własnego urządzenia. Numer ttyUSB może się zmienić po restarcie.
 - **RF** — sprawdź `lsusb -d 0403:601c`. Instalator dodaje regułę udev dla tego identyfikatora FT4222.
+- **Mostek RF RP2040 (opcjonalnie)** — znajdź port USB CDC w `/dev/serial/by-id/` lub `/dev/ttyACM*`. Domyślne `MODE_DIAG=0` firmware wysyła ramkowane pakiety 4096-bajtowe; `MODE_DIAG=2` wysyła te same bajty SPI bez znaczników ramek USB.
 - **Audio** — w wyniku arecord odczytaj nazwę karty i numer urządzenia. Dla karty Device i urządzenia 0 użyj `plughw:CARD=Device,DEV=0`. Przed startem serwera sprawdź poziom przez pięć sekund.
 
 ```sh
@@ -98,6 +99,9 @@ Przykład wymaga zastąpienia pola code wygenerowanym tokenem, adresu bind adres
   "stopBits": 2,
   "audio": "plughw:CARD=Device,DEV=0",
   "rf": true,
+  "rfTransport": "ft4222",
+  "rfUsbDevice": "/dev/ttyACM0",
+  "rfUsbBaud": 1000000,
   "rbnConfig": "rbn.cfg",
   "keyerConfig": "keyer.json",
   "allowPower": true
@@ -105,7 +109,8 @@ Przykład wymaga zastąpienia pola code wygenerowanym tokenem, adresu bind adres
 ```
 
 - Pusty code uniemożliwia start. Adres 127.0.0.1 pozwala tylko na połączenia lokalne. Adres bind musi należeć do Pi.
-- rf włącza FT4222. allowPower pozwala osobie z tokenem włączać i wyłączać radio. Obie opcje w dostarczonym szablonie są domyślnie wyłączone. Zdalne włączenie wymaga zasilania DC oraz dostępnego USB/CAT w trybie oczekiwania.
+- rf włącza wybrane źródło RF. `rfTransport` domyślnie ma wartość `ft4222`; allowPower pozwala osobie z tokenem włączać i wyłączać radio. `rf` i `allowPower` są domyślnie wyłączone w dostarczonym szablonie. Zdalne włączenie wymaga zasilania DC oraz dostępnego USB/CAT w trybie oczekiwania.
+- Aby używać mostka RP2040 USB CDC, ustaw `rfTransport` na `usbCdc`, `rfUsbDevice` na ścieżkę portu szeregowego i pozostaw `rf` włączone. Przy firmware `MODE_DIAG=0` pozostaw `INJECT_MARKER=1`; aplikacja składa ramki 4096-bajtowe. Port CDC otwierany jest z `rfUsbBaud` (domyślnie 1000000) oraz aktywnymi DTR/RTS. Dla firmware `MODE_DIAG=2` wybierz `rawUsb`. Mostek przesyła oryginalne 4096-bajtowe transakcje SPI radia, których ostatnie 16 bajtów to zera; aplikacja używa tego istniejącego zakończenia do synchronizacji mimo dowolnych granic odczytu USB i parsuje pełną ramkę. `ft4222` pozostaje domyślnym źródłem.
 - Serwer uruchamia jeden strumień audio na żądanie. Kolejne audioStart zastępuje poprzedni strumień. Wybierz Opus przy ograniczonym łączu lub PCM do porównań.
 
 ## 6. Znak stacji i RBN

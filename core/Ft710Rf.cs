@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.IO.Ports;
 using System.Runtime.InteropServices;
 using System.Threading;
 namespace FT710Local {
@@ -12,17 +13,42 @@ public sealed class RfFrame {
         if(keyed)for(int i=0;i<levels.Length;i++){double d=(i-424.5)/sigma;levels[i]=(byte)Math.Round(225*Math.Exp(-.5*d*d));}
         return new RfFrame(levels,frequency-span/2,span,frequency,4,span,true);
     }
-    public static RfFrame Parse(byte[] data,int count,int catSpan=-1,long catFrequency=0){
+    static bool ReadBcdFrequency(byte[] data,int start,int bytes,out long frequency){
+        frequency=0;
+        for(int i=start;i<start+bytes;i++){
+            int hi=data[i]>>4,lo=data[i]&15;if(hi>9||lo>9)return false;
+            frequency=frequency*100+hi*10+lo;
+        }
+        return true;
+    }
+    internal static bool InReceiveRange(long frequency){return frequency>=30000&&frequency<=75000000;}
+    public static RfFrame Parse(byte[] data,int count,int catSpan=-1,long catFrequency=0,bool bridgeMetadata=false){
         if(data==null || count!=4096 || data.Length<count)return null;
         for(int i=4080;i<4096;i+=4)if(data[i]!=255 || data[i+1]!=1 || data[i+2]!=238 || data[i+3]!=1)return null;
         // Captures confirm that bits 0x40 and 0x80 are independent of the span index.
         // Keep the lower six bits; do not silently discard other unknown bits.
         int m=2900,code=data[m+32]&0x3f,mode=data[m+17];long[] spans={1000,2000,5000,10000,20000,50000,100000,200000,500000,1000000};
         if(mode>10)return null;
-        long frequency=0;for(int i=m+64;i<m+69;i++){int hi=data[i]>>4,lo=data[i]&15;if(hi>9 || lo>9)return null;frequency=frequency*100+hi*10+lo;}
-        if(frequency<30000 || frequency>75000000)return null;
-        bool fallback=code>=spans.Length;
-        if(fallback){if(catSpan<0||catSpan>=spans.Length||catFrequency!=frequency)return null;code=catSpan;}
+        long frequency,frequency4,frequency5;bool valid4=ReadBcdFrequency(data,m+64,4,out frequency4)&&InReceiveRange(frequency4);
+        bool valid5=ReadBcdFrequency(data,m+64,5,out frequency5)&&InReceiveRange(frequency5);
+        bool catMatches=InReceiveRange(catFrequency);
+        if(catMatches&&valid4&&Math.Abs(catFrequency-frequency4)<=10)frequency=frequency4;
+        else if(catMatches&&valid5&&Math.Abs(catFrequency-frequency5)<=10)frequency=frequency5;
+        else if(bridgeMetadata&&valid4)frequency=frequency4;
+        else if(data[m+64]==0&&valid5)frequency=frequency5;
+        else if(valid4)frequency=frequency4;
+        else if(valid5)frequency=frequency5;
+        else return null;
+        bool catSpanMatches=catSpan>=0&&catSpan<spans.Length&&catMatches&&Math.Abs(catFrequency-frequency)<=10;
+        bool fallback;
+        if(bridgeMetadata){
+            // The bridge uses CAT span when it matches the embedded frequency; otherwise its span byte is offset by one.
+            if(catSpanMatches){code=catSpan;fallback=true;}
+            else{code=Math.Min(spans.Length-1,code+1);fallback=(data[m+32]&0x3f)>=spans.Length;}
+        }else{
+            fallback=code>=spans.Length;
+            if(fallback){if(!catSpanMatches)return null;code=catSpan;}
+        }
         // 710 normal CENTER: measured 79 bins per 1 kHz at nominal 10 kHz,
         // and 79 bins per 2 kHz at nominal 20 kHz (both tuning directions).
         // 850 bins have 849 intervals; nominal span spans about 790 intervals.
@@ -36,17 +62,28 @@ public sealed class RfFrame {
         return new RfFrame(bins,start,span,frequency,mode,nominal,false,fallback){DiagnosticPacket=RfAxisCapture.Enabled?(byte[])data.Clone():null};
     }
 }
-// Recover fixed-length RF frames after partial USB reads or an arbitrary initial offset.
+// Recover fixed-length RF frames after partial reads; the bridge raw mode can sync on the radio's zero trailer.
 public sealed class RfFrameAssembler {
+ static readonly byte[] frameMarker={255,1,238,1,255,1,238,1,255,1,238,1,255,1,238,1};
+ readonly bool allowZeroTrailer,bridgeMetadata,requireCatFrequency;
  readonly RfAxisCapture axisCapture=new RfAxisCapture();
-    public long BytesFed,SyncCandidates,InvalidFrames,FramesParsed,MetadataFallbacks;public int LastSpanFlags;public string LastRejected;readonly byte[] pending=new byte[8192],packet=new byte[4096];int length;
+    public long BytesFed,SyncCandidates,ZeroTrailerCandidates,InvalidFrames,FramesParsed,MetadataFallbacks;public int LastSpanFlags;public string LastRejected;readonly byte[] pending=new byte[8192],packet=new byte[4096];int length;
+    public RfFrameAssembler(bool acceptZeroTrailer=false,bool useBridgeMetadata=false,bool requireCatFrequency=false){allowZeroTrailer=acceptZeroTrailer;bridgeMetadata=useBridgeMetadata;this.requireCatFrequency=requireCatFrequency;}
     public void Clear(){length=0;}
-    public RfFrame Feed(byte[] input,int count,int catSpan=-1,long catFrequency=0){
+    public RfFrame Feed(byte[] input,int count,int catSpan=-1,long catFrequency=0,int catMode=-1){
         if(count<0 || count>input.Length || count>4096)throw new ArgumentOutOfRangeException("count");
         BytesFed+=count;Array.Copy(input,0,pending,length,count);length+=count;RfFrame latest=null;int used=0;
         for(int end=4096;end<=length;end++){
-            bool sync=true;for(int i=end-16;i<end;i+=4)if(pending[i]!=255 || pending[i+1]!=1 || pending[i+2]!=238 || pending[i+3]!=1){sync=false;break;}
-            if(!sync)continue;SyncCandidates++;Array.Copy(pending,end-4096,packet,0,4096);var parsed=RfFrame.Parse(packet,4096,catSpan,catFrequency);if(parsed==null){InvalidFrames++;LastRejected="mode="+packet[2917]+" spanCode="+packet[2932]+" spanIndex="+(packet[2932]&0x3f)+" spanFlags=0x"+(packet[2932]&0xc0).ToString("X2")+" frequencyBCD="+BitConverter.ToString(packet,2964,5);continue;}axisCapture.Observe(packet,parsed);FramesParsed++;LastSpanFlags=packet[2932]&0xc0;if(parsed.SpanFromCat)MetadataFallbacks++;
+            bool marker=true,zero=true;for(int i=end-16;i<end;i++){
+                if(pending[i]!=0)zero=false;
+                if(pending[i]!=frameMarker[(i-(end-16))])marker=false;
+            }
+            if(!marker&&(!allowZeroTrailer||!zero))continue;
+            SyncCandidates++;if(zero&&!marker)ZeroTrailerCandidates++;Array.Copy(pending,end-4096,packet,0,4096);
+            if(zero&&!marker)Array.Copy(frameMarker,0,packet,4080,16);
+            var parsed=RfFrame.Parse(packet,4096,catSpan,catFrequency,bridgeMetadata);
+            if(parsed==null||(requireCatFrequency&&(!RfFrame.InReceiveRange(catFrequency)||Math.Abs(parsed.Frequency-catFrequency)>10||catMode<0||parsed.Mode!=catMode))){InvalidFrames++;LastRejected="mode="+packet[2917]+" spanCode="+packet[2932]+" spanIndex="+(packet[2932]&0x3f)+" spanFlags=0x"+(packet[2932]&0xc0).ToString("X2")+" frequencyBCD="+BitConverter.ToString(packet,2964,5);continue;}
+            axisCapture.Observe(packet,parsed);FramesParsed++;LastSpanFlags=packet[2932]&0xc0;if(parsed.SpanFromCat)MetadataFallbacks++;
             latest=parsed;used=end;end+=4095;
         }
         if(used>0){Array.Copy(pending,used,pending,0,length-used);length-=used;}
@@ -62,7 +99,7 @@ public sealed class RfReceiveHealth {
  public double SyncAge(DateTime now){return Math.Max(0,(now-lastSync).TotalSeconds);}
  public bool Stalled(DateTime now,bool confirmed){return SyncAge(now)>(confirmed?3:8);}
 }
-// Owns the SPI handle exclusively on one background thread. Never opens CAT or audio.
+// Owns the RF USB input exclusively on one background thread. Never opens CAT or audio.
 public sealed class Ft710Rf : IDisposable {
 
     [DllImport("libft4222.so",CharSet=CharSet.Ansi)] static extern uint FT_OpenEx(string name,uint flags,out IntPtr handle);
@@ -78,12 +115,13 @@ public sealed class Ft710Rf : IDisposable {
     [DllImport("libft4222.so",CallingConvention=CallingConvention.Cdecl)] static extern uint FT4222_UnInitialize(IntPtr h);
     [DllImport("libft4222.so",CallingConvention=CallingConvention.Cdecl)] static extern uint FT4222_SPIMaster_SingleRead(IntPtr h,[Out] byte[] data,ushort length,out ushort read,[MarshalAs(UnmanagedType.I1)] bool endTransaction);
     readonly object gate=new object();readonly AutoResetEvent wake=new AutoResetEvent(false);readonly Thread worker;
-    sealed class CatScopeHint {public int Span;public long Frequency;public DateTime At;}
+    sealed class CatScopeHint {public int Span,Mode;public long Frequency;public DateTime At;}
+    readonly string rfTransport,rawUsbDevice;readonly int rawUsbBaud;
     volatile CatScopeHint catHint;
-    public void SetCatScopeHint(int span,long frequency){catHint=span>=0&&span<10&&frequency>=30000&&frequency<=75000000?new CatScopeHint{Span=span,Frequency=frequency,At=DateTime.UtcNow}:null;}
+    public void SetCatScopeHint(int span,long frequency,int mode){catHint=span>=0&&span<10&&frequency>=30000&&frequency<=75000000?new CatScopeHint{Span=span,Frequency=frequency,Mode=mode,At=DateTime.UtcNow}:null;}
     volatile bool enabled,stopped,tx;RfFrame latest;string status="RF inactive";long version;
     static void Log(string text){DeviceDiagnostics.Write("rf-diagnostics.log",text);}public static int NextDivider(int divider){return divider>=6||divider<3?3:divider+1;}
-    public Ft710Rf(){Log("START version="+typeof(Ft710Rf).Assembly.GetName().Version+" OS="+Environment.OSVersion+" culture="+System.Globalization.CultureInfo.CurrentCulture.Name+" savedDivider="+ReadDivider());worker=new Thread(Run){IsBackground=true,Name="710 RF spectrum"};worker.Start();}
+    public Ft710Rf(string transport,string device,int baud){rfTransport=transport;rawUsbDevice=device;rawUsbBaud=baud;Log("START version="+typeof(Ft710Rf).Assembly.GetName().Version+" OS="+Environment.OSVersion+" culture="+System.Globalization.CultureInfo.CurrentCulture.Name+" source="+transport+" savedDivider="+ReadDivider());worker=new Thread(Run){IsBackground=true,Name="710 RF spectrum"};worker.Start();}
     public void Enable(bool value){lock(gate){if(stopped)return;enabled=value;if(!value){latest=null;status="RF inactive";}wake.Set();}}
     public void PauseForTx(bool value){tx=value;}
     public string Status {get{lock(gate)return status;}}
@@ -95,7 +133,7 @@ public sealed class Ft710Rf : IDisposable {
     int ReadDivider(){try{int value;if(int.TryParse(File.ReadAllText(usbConfig).Trim(),out value) && value>=3 && value<=6)return value;}catch{}return 4;}
     void SaveDivider(int divider){try{File.WriteAllText(usbConfig,divider.ToString());}catch{}}
     public int Reconnects {get;private set;}public string LastError {get;private set;}
-    void Run(){IntPtr handle=IntPtr.Zero;bool loaded=false,confirmed=false,saved=false;int divider=ReadDivider(),valid=0;var bytes=new byte[4096];var assembler=new RfFrameAssembler();var health=new RfReceiveHealth();DateTime good=DateTime.UtcNow,opened=good,nextStats=good;long reads=0,receivedBytes=0,empty=0;bool sampled=false;
+    void Run(){if(rfTransport=="rawUsb"||rfTransport=="usbCdc"){RunUsbCdc();return;}IntPtr handle=IntPtr.Zero;bool loaded=false,confirmed=false,saved=false;int divider=ReadDivider(),valid=0;var bytes=new byte[4096];var assembler=new RfFrameAssembler();var health=new RfReceiveHealth();DateTime good=DateTime.UtcNow,opened=good,nextStats=good;long reads=0,receivedBytes=0,empty=0;bool sampled=false;
         try{while(!stopped){
             if(!enabled || tx){Close(ref handle);assembler.Clear();if(tx && enabled)State("RF paused during TX");wake.WaitOne(50);continue;}
             try{
@@ -119,6 +157,47 @@ public sealed class Ft710Rf : IDisposable {
             }catch(Exception e){LastError=e.Message;Reconnects++;Log("ERROR reconnect="+Reconnects+" divider="+divider+" "+e.ToString());if(handle!=IntPtr.Zero)divider=NextDivider(divider);Close(ref handle);assembler.Clear();State(e is DllNotFoundException?"FTDI driver missing":e.Message);wake.WaitOne(1500);}
         }}finally{Close(ref handle);lock(gate){stopped=true;enabled=false;wake.Dispose();}}
     }
+    void RunUsbCdc(){
+        bool raw=rfTransport=="rawUsb";SerialPort port=null;var bytes=new byte[4096];
+        // MODE_DIAG=2 keeps the SPI's zero-filled 16-byte trailer for raw-stream resynchronization.
+        var assembler=new RfFrameAssembler(raw,true,raw);var health=new RfReceiveHealth();
+        DateTime good=DateTime.UtcNow,nextStats=good;long reads=0,receivedBytes=0,empty=0;int valid=0;bool confirmed=false,sampled=false;
+        try{while(!stopped){
+            if(!enabled||tx){CloseRaw(ref port);assembler.Clear();if(tx&&enabled)State("RF paused during TX");wake.WaitOne(50);continue;}
+            try{
+                if(port==null){
+                    State("Opening USB CDC "+rawUsbDevice+"...");
+                    port=new SerialPort(rawUsbDevice,rawUsbBaud,Parity.None,8,StopBits.One){Handshake=Handshake.None,DtrEnable=true,RtsEnable=true,ReadTimeout=200};
+                    port.Open();port.DiscardInBuffer();assembler.Clear();valid=0;confirmed=sampled=false;good=DateTime.UtcNow;nextStats=good;
+                    health.Reset(good,assembler.SyncCandidates);State("Synchronizing RF USB...");continue;
+                }
+                int count=0;try{count=port.Read(bytes,0,bytes.Length);}catch(TimeoutException){}
+                reads++;if(count==0)empty++;else receivedBytes+=count;
+                if(!sampled&&count>0){sampled=true;Log("USB CDC READ mode="+(raw?"raw":"framed")+" bytes="+count+" prefix="+BitConverter.ToString(bytes,0,Math.Min(32,count)));}
+                if(DateTime.UtcNow>=nextStats){
+                    Log("USB CDC STATS mode="+(raw?"raw":"framed")+" device="+rawUsbDevice+" reads="+reads+" bytes="+receivedBytes+" empty="+empty+
+                        " sync="+assembler.SyncCandidates+" zeroTrailer="+assembler.ZeroTrailerCandidates+" rejected="+assembler.InvalidFrames+" frames="+assembler.FramesParsed+" lastRejected="+assembler.LastRejected);
+                    nextStats=DateTime.UtcNow.AddSeconds(3);
+                }
+                var hint=catHint;bool hintFresh=hint!=null&&(DateTime.UtcNow-hint.At).TotalSeconds<2;
+                RfFrame frame=count>0?assembler.Feed(bytes,count,hintFresh?hint.Span:-1,hintFresh?hint.Frequency:0,hintFresh?hint.Mode:-1):null;
+                health.Observe(DateTime.UtcNow,assembler.SyncCandidates);
+                if(frame!=null){
+                    valid++;good=DateTime.UtcNow;
+                    if(valid>=3&&!confirmed){confirmed=true;Log("SYNCHRONIZED USB CDC frequency="+frame.Frequency+" span="+frame.SpanHz);}
+                    if(confirmed)lock(gate){if(enabled&&!tx){latest=frame;version++;status=raw?"RF raw USB CDC":"RF USB CDC";}}
+                }else if(health.Stalled(DateTime.UtcNow,confirmed))throw new IOException("No synchronized RF frames: check the USB CDC bridge");
+                else if((DateTime.UtcNow-good).TotalSeconds>=3&&health.SyncAge(DateTime.UtcNow)<1){
+                    LastError="RF USB synchronized, unsupported metadata: "+assembler.LastRejected;
+                    State("RF USB synchronized · unsupported metadata");
+                }
+                wake.WaitOne(frame==null?2:4);
+            }catch(Exception e){
+                LastError=e.Message;Reconnects++;Log("USB CDC ERROR reconnect="+Reconnects+" "+e.ToString());CloseRaw(ref port);assembler.Clear();State(e.Message);wake.WaitOne(1500);
+            }
+        }}finally{CloseRaw(ref port);lock(gate){stopped=true;enabled=false;wake.Dispose();}}
+    }
+    static void CloseRaw(ref SerialPort port){if(port==null)return;try{port.Close();}catch{}try{port.Dispose();}catch{}port=null;}
     static void Close(ref IntPtr h){if(h==IntPtr.Zero)return;try{FT4222_UnInitialize(h);}catch{}try{FT_Close(h);}catch{}h=IntPtr.Zero;}
     public void Dispose(){lock(gate){if(stopped)return;stopped=true;enabled=false;wake.Set();}if(Thread.CurrentThread!=worker)worker.Join(500);}
 }
