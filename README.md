@@ -6,8 +6,8 @@ Build a standalone radio server using a Raspberry Pi 3 Model B+, Ethernet and Ra
 
 | Function | Radio connection | What the server does |
 | --- | --- | --- |
-| CAT | USB, CP2105 Enhanced | Reads and controls the radio, including VFO, BK-IN and optional power control |
-| RF spectrum | USB, FT4222 | Returns the latest frame on request. The receiver builds the waterfall from successive frames |
+| CAT | USB, CP2105 Enhanced | Accepts radio IDs `ID0800;` and `ID0761;`; reads and controls the radio, including VFO, BK-IN and optional power control |
+| RF spectrum | USB, FT4222 or USB CDC raw SPI | Returns the latest frame on request. The receiver builds the waterfall from successive frames |
 | RX audio | USB Audio, ALSA | Captures mono audio at 48 kHz, decodes CW on the Pi and streams Opus or PCM |
 | CW keying | GPIO17 through an isolated interface to KEY | A separate service handles keying commands. RX audio flows in one direction only |
 
@@ -53,6 +53,7 @@ ls -l /dev/gpiochip0
 
 - **CAT** — locate the CP2105 Dual UART Bridge (10c4:ea70). The Enhanced interface on the reference station ends in `-if00-port0`. Copy the complete path for your device. The ttyUSB number can change after reboot.
 - **RF** — run `lsusb -d 0403:601c`. The installer adds a udev rule for this FT4222 identifier.
+- **RP2040 RF bridge (optional)** — find its USB CDC serial device under `/dev/serial/by-id/` or `/dev/ttyACM*`. The firmware's default `MODE_DIAG=0` sends framed 4096-byte packets; `MODE_DIAG=2` sends the same SPI bytes without USB frame markers.
 - **Audio** — find the card name and device number in the arecord output. For card Device and device 0, use `plughw:CARD=Device,DEV=0`. Before starting the server, check the input level for five seconds.
 
 ```sh
@@ -98,6 +99,9 @@ Enter the generated token in code, set bind to the Pi’s address and replace ca
   "stopBits": 2,
   "audio": "plughw:CARD=Device,DEV=0",
   "rf": true,
+  "rfTransport": "ft4222",
+  "rfUsbDevice": "/dev/ttyACM0",
+  "rfUsbBaud": 1000000,
   "rbnConfig": "rbn.cfg",
   "keyerConfig": "keyer.json",
   "allowPower": true
@@ -105,7 +109,8 @@ Enter the generated token in code, set bind to the Pi’s address and replace ca
 ```
 
 - An empty code prevents startup. The address 127.0.0.1 only accepts local connections. The bind address must belong to the Pi.
-- rf enables the FT4222. allowPower lets anyone with the token turn the radio on and off. Both options default to false in the supplied template. Remote power-on requires DC power and an available USB/CAT interface in standby.
+- rf enables the selected RF transport. `rfTransport` defaults to `ft4222`; allowPower lets anyone with the token turn the radio on and off. Both `rf` and `allowPower` default to false in the supplied template. Remote power-on requires DC power and an available USB/CAT interface in standby.
+- To use the RP2040 USB CDC bridge, set `rfTransport` to `usbCdc`, `rfUsbDevice` to the serial device path, and keep `rf` enabled. With firmware `MODE_DIAG=0`, keep `INJECT_MARKER=1`; the app assembles the framed 4096-byte packets. CDC opens at the configured `rfUsbBaud` (default 1000000) with DTR/RTS asserted. For firmware `MODE_DIAG=2`, select `rawUsb`. The bridge forwards the radio's original 4096-byte SPI transfers, whose last 16 bytes are zero; the app uses that existing trailer to resynchronize across arbitrary USB read boundaries and parse the full frame. `ft4222` remains the default transport.
 - The server provides one audio stream on request. Each audioStart replaces the previous stream. Use Opus for limited bandwidth or PCM for comparison.
 
 ## 6. Station callsign and RBN

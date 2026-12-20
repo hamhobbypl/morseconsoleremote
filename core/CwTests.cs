@@ -43,7 +43,63 @@ public static class CwTests {
     static void Equal(string name,string actual,string expected,TextWriter w){
         if(actual.Trim()!=expected)throw new Exception("CW FAIL "+name+": expected ["+expected+"], got ["+actual+"]");w.WriteLine("PASS CW: "+name+" = "+actual.Trim());
     }
+    sealed class IdentificationCat : ICatIo {
+        readonly string reply;public string LastCommand;
+        public IdentificationCat(string reply){this.reply=reply;}
+        public string Query(string command,string prefix){LastCommand=command;return reply;}
+        public void Write(string command){}
+    }
+    static void TestRadioIdentification(TextWriter w){
+        foreach(string id in new[]{"ID0800;","ID0761;"}){
+            var cat=new IdentificationCat(id);new RadioProtocol(cat,RadioProfile.All[0],0).Identify();
+            if(cat.LastCommand!="ID;")throw new Exception("CAT FAIL identification command was not ID;");
+        }
+        bool rejected=false;
+        try{new RadioProtocol(new IdentificationCat("ID0000;"),RadioProfile.All[0],0).Identify();}
+        catch(IOException){rejected=true;}
+        if(!rejected)throw new Exception("CAT FAIL unsupported radio ID was accepted");
+        w.WriteLine("PASS CAT: accepts IDs 0800 and 0761; rejects unsupported IDs");
+    }
+    static byte[] BuildRfPacket(bool zeroTrailer,bool fourByteFrequency=false,int spanCode=4){
+        var packet=new byte[4096];packet[2917]=4;packet[2932]=(byte)spanCode;
+        if(fourByteFrequency)Array.Copy(new byte[]{0x07,0x10,0x00,0x00},0,packet,2964,4);
+        else Array.Copy(new byte[]{0x00,0x07,0x10,0x00,0x00},0,packet,2964,5);
+        if(!zeroTrailer)for(int i=4080;i<4096;i+=4){packet[i]=255;packet[i+1]=1;packet[i+2]=238;packet[i+3]=1;}
+        return packet;
+    }
+    static void TestRawRfStream(TextWriter w){
+        var source=new byte[4113];Array.Copy(BuildRfPacket(true,true,1),0,source,17,4096);
+        var assembler=new RfFrameAssembler(true,true,true);var frame=null as RfFrame;
+        foreach(int[] range in new[]{new[]{0,401},new[]{401,1200},new[]{1601,2512}}){
+            var chunk=new byte[range[1]];Array.Copy(source,range[0],chunk,0,chunk.Length);
+            frame=assembler.Feed(chunk,chunk.Length,4,7100000,4);
+            if(range[0]!=1601&&frame!=null)throw new Exception("RF FAIL partial raw USB frame was published");
+        }
+        if(frame==null||assembler.ZeroTrailerCandidates<2||assembler.InvalidFrames==0||assembler.FramesParsed!=1||frame.Levels.Length!=850||frame.Frequency!=7100000||
+            frame.NominalSpanHz!=20000||frame.SpanHz!=21494||frame.StartHz!=7089253)
+            throw new Exception("RF FAIL raw USB trailer resynchronization: candidates="+assembler.ZeroTrailerCandidates+" invalid="+assembler.InvalidFrames+" parsed="+assembler.FramesParsed+" last="+assembler.LastRejected+
+                " frame="+(frame==null?"null":frame.Frequency+" "+frame.NominalSpanHz+" "+frame.SpanHz+" "+frame.StartHz));
+        w.WriteLine("PASS RF: raw USB CDC resynchronizes zero-trailer SPI frames across split reads");
+    }
+    static void TestFramedRfStream(TextWriter w){
+        var packet=BuildRfPacket(false,true,1);
+        var assembler=new RfFrameAssembler(false,true);var frame=assembler.Feed(packet,packet.Length,4,7100000,4);
+        if(frame==null||assembler.FramesParsed!=1||frame.Levels.Length!=850||frame.Frequency!=7100000||
+            frame.NominalSpanHz!=20000||frame.SpanHz!=21494||frame.StartHz!=7089253)
+            throw new Exception("RF FAIL framed USB CDC packet parsing");
+        w.WriteLine("PASS RF: framed USB CDC packet markers and metadata");
+    }
+    static void TestLegacyRfPacket(TextWriter w){
+        var packet=BuildRfPacket(false);var assembler=new RfFrameAssembler();var frame=assembler.Feed(packet,packet.Length);
+        if(frame==null||frame.Frequency!=7100000||frame.NominalSpanHz!=20000||frame.SpanHz!=21494)
+            throw new Exception("RF FAIL legacy FT4222 frame parsing");
+        w.WriteLine("PASS RF: legacy FT4222 five-byte frequency encoding");
+    }
     public static void Run(TextWriter w){
+        TestRadioIdentification(w);
+        TestRawRfStream(w);
+        TestFramedRfStream(w);
+        TestLegacyRfPacket(w);
         var live=new CwDecoder.LiveFormatter();
         Equal("Live boundary before pending letter",live.Format("CQDE ")+"S","CQ DE S",w);
         string history=String.Concat(Enumerable.Repeat("CQ DE SP1ABC 599 TEST ",100));

@@ -60,6 +60,8 @@ Sterowanie przechodzi przez istniejące kolejki CAT. Strojenie i zmiany ustawie�
 
 data zawiera startHz, spanHz, frequencyHz (znacznik strojenia), mode (kod trybu scope), receivedUtc (ISO 8601 UTC) i levels (Base64). Po dekodowaniu levels jest tablicą bajtów 0–255 od lewej do prawej. Są to poziomy względne, nie dBm. Częstotliwość binu i wynosi startHz + i × spanHz / (N − 1). Odrzuć klatkę bez poprawnej osi lub z mniej niż dwoma binami. data ma wartość null przy braku klatki z ostatniej sekundy.
 
+`rfTransport: "usbCdc"` odbiera przez USB CDC normalne ramki 4096-bajtowe z mostka RP2040; firmware musi włączyć marker końcowy (`INJECT_MARKER=1`). `rfTransport: "rawUsb"` odbiera bez znacznika USB te same ramki SPI: host wyszukuje oryginalne 16 zer w bajtach 4080–4095 i odtwarza ramkę mimo dowolnych granic odczytu. Marker wymagany przez parser jest dodawany wyłącznie w buforze lokalnym. Oba transporty USB używają tych samych metadanych osi i poziomów. Ustaw `rfUsbDevice` zgodnie z konfiguracją urządzenia. `ft4222` pozostaje domyślnym transportem.
+
 Rysuj widmo z najnowszej klatki. Do wodospadu dodawaj jedną linię na nowy receivedUtc, a po zmianie osi dostosuj albo wyczyść historię. Klient utrzymuje historię lokalnie. Na start odpytywanie state 2–5 razy/s i spectrum 5–10 razy/s, bez nakładających się żądań. Przy kliknięciu sterowania daj mu pierwszeństwo przed następnym odczytem widma. Przy błędach sieci wstrzymaj odpytywanie na chwilę i oznacz stan jako nieaktualny.
 
 ## Preamp i sprzętowy tryb widma
