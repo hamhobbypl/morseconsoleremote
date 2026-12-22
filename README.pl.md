@@ -6,10 +6,21 @@ Instrukcja budowy samodzielnego serwera stacji z Raspberry Pi 3 Model B+, Ethern
 
 | Tor | Połączenie z radiem | Funkcja |
 | --- | --- | --- |
-| CAT | USB, CP2105 Enhanced | Akceptuje `ID0761;` (FTDX10) i `ID0800;` (FT-710); odczyt i sterowanie radiem, w tym VFO, BK-IN i opcjonalnie zasilanie |
-| Widmo RF | USB, FT4222 lub USB CDC raw SPI | Serwer zwraca najnowszą ramkę na żądanie. Odbiornik buduje wodospad z kolejnych ramek |
+| CAT | USB, CP2105 Enhanced | Pełne sterowanie dla `ID0761;` (FTDX10) i `ID0800;` (FT-710); `ID0840;` umożliwia tylko odczyt częstotliwości VFO |
+| Widmo RF | USB, FT4222 lub USB CDC raw SPI | Sprzętowe ramki dla `0761`/`0800`; oznaczone ramki audio dla `0840`, innych nieobsługiwanych ID lub braku odpowiedzi CAT |
 | Audio RX | USB Audio, ALSA | Odbiór mono 48 kHz, dekodowanie CW na Pi, strumień Opus lub PCM do odbiornika |
 | Kluczowanie CW | GPIO17 przez izolowany interfejs do KEY | Osobna usługa wykonuje polecenia kluczowania. Audio RX jest jednokierunkowe |
+
+## Zachowanie zależne od ID radia
+
+| Odpowiedź CAT | Obsługa radia | Zachowanie audio i widma |
+| --- | --- | --- |
+| `ID0761;` | FTDX10; pełne sterowanie CAT | Przy `rfTransport: "auto"` wybiera mostek RP2040 USB CDC i używa sprzętowych ramek RF. Audio pozostaje niefiltrowane. |
+| `ID0800;` | FT-710; pełne sterowanie CAT | Przy `rfTransport: "auto"` wybiera FT4222 i używa sprzętowych ramek RF. Audio pozostaje niefiltrowane. |
+| `ID0840;` | CAT tylko do odczytu: `FA;`, `FB;` i `VS;` podają częstotliwości VFO; pozostałe sterowanie radiem jest niedostępne. | Używa zapasowego audio: `audioStart` jest filtrowany pasmowo 550–850 Hz (szerokość 300 Hz, środek 700 Hz). Pełne pasmo audio tworzy oznaczone, syntetyczne widmo 3 kHz wycentrowane na aktywnym VFO, niezależnie od trybu. |
+| Inne ID lub brak odpowiedzi CAT | Odczyt VFO jest niedostępny. | To samo filtrowane audio i syntetyczne widmo, ale z osią częstotliwości audio 0–3000 Hz i bez znacznika strojenia. |
+
+Widmo wyliczone z audio służy wyłącznie do wyświetlania i nie jest rzeczywistym pomiarem RF ani próbkami IQ. Pole `frequencyHz` oznacza środek VFO tylko wtedy, gdy CAT udostępnia jego odczyt; w przeciwnym razie ma wartość null. Jawne `rfTransport` nadpisuje automatyczny wybór sprzętu, ale nie zmienia zapasowego widma audio dla nieobsługiwanych ID.
 
 ## 1. Przygotowanie sprzętu i systemu
 
@@ -109,9 +120,10 @@ Przykład wymaga zastąpienia pola code wygenerowanym tokenem, adresu bind adres
 ```
 
 - Pusty code uniemożliwia start. Adres 127.0.0.1 pozwala tylko na połączenia lokalne. Adres bind musi należeć do Pi.
-- rf włącza wybrane źródło RF. `rfTransport` domyślnie ma wartość `auto`: ID `0761` (FTDX10) wybiera mostek RP2040 USB CDC, a ID `0800` (FT-710) FT4222. Ustaw jawnie `ft4222`, `usbCdc` lub `rawUsb`, aby nadpisać wybór automatyczny. allowPower pozwala osobie z tokenem włączać i wyłączać radio. `rf` i `allowPower` są domyślnie wyłączone w dostarczonym szablonie.
+- rf włącza wybrane źródło RF. `rfTransport` domyślnie ma wartość `auto`; tabela ID radia powyżej opisuje automatyczny wybór i zapasowe audio. Ustaw jawnie `ft4222`, `usbCdc` lub `rawUsb`, aby nadpisać automatyczny wybór sprzętu. allowPower pozwala osobie z tokenem włączać i wyłączać radio. `rf` i `allowPower` są domyślnie wyłączone w dostarczonym szablonie.
 - Dla mostka RP2040 USB CDC ustaw `rfUsbDevice` na ścieżkę urządzenia szeregowego. Przy firmware `MODE_DIAG=0` pozostaw `INJECT_MARKER=1`; aplikacja składa ramki 4096-bajtowe. Port CDC otwierany jest z `rfUsbBaud` (domyślnie 1000000) oraz aktywnymi DTR/RTS. Dla firmware `MODE_DIAG=2` wybierz `rawUsb`; aplikacja synchronizuje się po oryginalnych 16 zerach na końcu każdej 4096-bajtowej transakcji SPI.
 - Serwer uruchamia jeden strumień audio na żądanie. Kolejne audioStart zastępuje poprzedni strumień. Wybierz Opus przy ograniczonym łączu lub PCM do porównań.
+- Tabela ID radia powyżej opisuje filtr zapasowego audio i syntetyczną oś widma.
 
 ## 6. Znak stacji i RBN
 
