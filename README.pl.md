@@ -6,7 +6,7 @@ Instrukcja budowy samodzielnego serwera stacji z Raspberry Pi 3 Model B+, Ethern
 
 | Tor | Połączenie z radiem | Funkcja |
 | --- | --- | --- |
-| CAT | USB, CP2105 Enhanced | Akceptuje `ID0800;` (FTDX10) i `ID0761;` (FT-710); odczyt i sterowanie radiem, w tym VFO, BK-IN i opcjonalnie zasilanie |
+| CAT | USB, CP2105 Enhanced | Akceptuje `ID0761;` (FTDX10) i `ID0800;` (FT-710); odczyt i sterowanie radiem, w tym VFO, BK-IN i opcjonalnie zasilanie |
 | Widmo RF | USB, FT4222 lub USB CDC raw SPI | Serwer zwraca najnowszą ramkę na żądanie. Odbiornik buduje wodospad z kolejnych ramek |
 | Audio RX | USB Audio, ALSA | Odbiór mono 48 kHz, dekodowanie CW na Pi, strumień Opus lub PCM do odbiornika |
 | Kluczowanie CW | GPIO17 przez izolowany interfejs do KEY | Osobna usługa wykonuje polecenia kluczowania. Audio RX jest jednokierunkowe |
@@ -109,7 +109,7 @@ Przykład wymaga zastąpienia pola code wygenerowanym tokenem, adresu bind adres
 ```
 
 - Pusty code uniemożliwia start. Adres 127.0.0.1 pozwala tylko na połączenia lokalne. Adres bind musi należeć do Pi.
-- rf włącza wybrane źródło RF. `rfTransport` domyślnie ma wartość `auto`: ID `0800` wybiera mostek RP2040 USB CDC, a ID `0761` FT4222. Ustaw jawnie `ft4222`, `usbCdc` lub `rawUsb`, aby nadpisać wybór automatyczny. allowPower pozwala osobie z tokenem włączać i wyłączać radio. `rf` i `allowPower` są domyślnie wyłączone w dostarczonym szablonie.
+- rf włącza wybrane źródło RF. `rfTransport` domyślnie ma wartość `auto`: ID `0761` (FTDX10) wybiera mostek RP2040 USB CDC, a ID `0800` (FT-710) FT4222. Ustaw jawnie `ft4222`, `usbCdc` lub `rawUsb`, aby nadpisać wybór automatyczny. allowPower pozwala osobie z tokenem włączać i wyłączać radio. `rf` i `allowPower` są domyślnie wyłączone w dostarczonym szablonie.
 - Dla mostka RP2040 USB CDC ustaw `rfUsbDevice` na ścieżkę urządzenia szeregowego. Przy firmware `MODE_DIAG=0` pozostaw `INJECT_MARKER=1`; aplikacja składa ramki 4096-bajtowe. Port CDC otwierany jest z `rfUsbBaud` (domyślnie 1000000) oraz aktywnymi DTR/RTS. Dla firmware `MODE_DIAG=2` wybierz `rawUsb`; aplikacja synchronizuje się po oryginalnych 16 zerach na końcu każdej 4096-bajtowej transakcji SPI.
 - Serwer uruchamia jeden strumień audio na żądanie. Kolejne audioStart zastępuje poprzedni strumień. Wybierz Opus przy ograniczonym łączu lub PCM do porównań.
 
