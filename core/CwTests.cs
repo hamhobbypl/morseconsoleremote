@@ -50,21 +50,87 @@ public static class CwTests {
         public string Query(string command,string prefix){LastCommand=command;return reply;}
         public void Write(string command){}
     }
+    sealed class VfoCat : ICatIo {
+        public readonly List<string> Commands=new List<string>();
+        public string Query(string command,string prefix){
+            Commands.Add(command);
+            if(command=="FA;")return "FA007100000;";
+            if(command=="FB;")return "FB014000000;";
+            if(command=="VS;")return "VS1;";
+            throw new Exception("Unexpected CAT query "+command);
+        }
+        public void Write(string command){}
+    }
     static void TestRadioIdentification(TextWriter w){
         foreach(string id in new[]{"ID0800;","ID0761;"}){
             var cat=new IdentificationCat(id);string radioId=new RadioProtocol(cat,RadioProfile.All[0],0).Identify();
             if(cat.LastCommand!="ID;"||radioId!=id.Substring(2,4))throw new Exception("CAT FAIL identification command or returned ID");
         }
+        if(new RadioProtocol(new IdentificationCat("ID0840;"),RadioProfile.All[0],0).Identify()!="0840"||
+            RadioProtocol.IsSupportedId("0840")||!RadioProtocol.IsVfoReadableId("0840")||!AudioFallbackMode.IsActive("0840"))
+            throw new Exception("CAT FAIL ID 0840 must allow VFO reads but remain in audio fallback");
+        var vfoCat=new VfoCat();var vfo=new RadioProtocol(vfoCat,RadioProfile.All[0],0).SnapshotVfo();
+        if(vfo.A!=7100000||vfo.B!=14000000||vfo.Vfo!="1"||vfo.Tx!=-1||
+            String.Join(",",vfoCat.Commands.ToArray())!="FA;,FB;,VS;")
+            throw new Exception("CAT FAIL read-only VFO snapshot for ID 0840");
         bool rejected=false;
         try{new RadioProtocol(new IdentificationCat("ID0000;"),RadioProfile.All[0],0).Identify();}
         catch(IOException){rejected=true;}
         if(!rejected||RadioProfile.All[0].RadioId!="0800")throw new Exception("CAT FAIL unsupported radio ID or FT-710 profile ID");
-        w.WriteLine("PASS CAT: accepts IDs 0800 and 0761; FT-710 profile uses ID 0800; rejects unsupported IDs");
+        w.WriteLine("PASS CAT: full support for 0800/0761; ID 0840 reads VFO only; rejects other IDs");
+    }
+    static double FilterRms(double frequency){
+        const int sampleRate=48000;var input=new short[sampleRate];var output=new short[sampleRate];
+        for(int i=0;i<input.Length;i++)input[i]=(short)Math.Round(12000*Math.Sin(2*Math.PI*frequency*i/sampleRate));
+        new AudioBandPassFilter(sampleRate,700,300).Process(input,output,input.Length);
+        double sum=0;for(int i=sampleRate/4;i<sampleRate;i++)sum+=(double)output[i]*output[i];
+        return Math.Sqrt(sum/(sampleRate*3/4));
+    }
+    static void TestAudioFallbackFilter(TextWriter w){
+        if(!AudioFallbackMode.IsActive(null)||!AudioFallbackMode.IsActive("")||!AudioFallbackMode.IsActive("0000")||
+            AudioFallbackMode.IsActive("0800")||AudioFallbackMode.IsActive("0761"))
+            throw new Exception("AUDIO FAIL fallback radio identity selection");
+        double center=FilterRms(700),lower=FilterRms(550),upper=FilterRms(850),low=FilterRms(300),high=FilterRms(1500);
+        if(center<8000||lower<center*0.60||upper<center*0.60||low>center*0.25||high>center*0.25)
+            throw new Exception("AUDIO FAIL 300 Hz bandpass centered at 700 Hz: "+center+" "+lower+" "+upper+" "+low+" "+high);
+        w.WriteLine("PASS AUDIO: unknown CAT enables fallback and 550–850 Hz bandpass passes 700 Hz while attenuating out-of-band tones");
+    }
+    static void TestAudioSpectrum(TextWriter w){
+        const int sampleRate=48000;var pcm=new short[AudioSpectrumGenerator.FftSampleCount];
+        for(int i=0;i<pcm.Length;i++)pcm[i]=(short)Math.Round(9000*Math.Sin(2*Math.PI*700*i/sampleRate));
+        var generator=new AudioSpectrumGenerator();generator.Process(pcm,pcm.Length);
+        var frame=generator.ReadLatest();
+        if(frame==null||frame.Levels.Length!=850)
+            throw new Exception("AUDIO FAIL full-band audio spectrum frame");
+        int peak=Array.IndexOf(frame.Levels,frame.Levels.Max());
+        double peakHz=peak*3000.0/(frame.Levels.Length-1);
+        if(Math.Abs(peakHz-700)>12||frame.Levels[peak]<150)
+            throw new Exception("AUDIO FAIL spectrum peak for a 700 Hz input tone: "+peakHz+" Hz level "+frame.Levels[peak]);
+        w.WriteLine("PASS AUDIO: full-band audio produces an 850-bin synthetic 0–3000 Hz spectrum with a 700 Hz tone peak");
+    }
+    static void TestAudioSpectrumAxis(TextWriter w){
+        var state=new RadioState{A=7100000,B=14000000,Vfo="1",Mode="3"};
+        var axis=new AudioSpectrumAxis(state);
+        if(axis.Kind!="rf-synthetic"||axis.StartHz!=13998500||axis.SpanHz!=3000||
+            !axis.FrequencyHz.HasValue||axis.FrequencyHz.Value!=14000000)
+            throw new Exception("AUDIO FAIL active VFO-centered synthetic RF axis");
+        state.Mode="7";
+        var reverseCwAxis=new AudioSpectrumAxis(state);
+        if(reverseCwAxis.StartHz!=axis.StartHz||reverseCwAxis.FrequencyHz!=axis.FrequencyHz)
+            throw new Exception("AUDIO FAIL synthetic RF axis must not depend on mode");
+        var missing=new AudioSpectrumAxis(null);
+        if(missing.Kind!="audio"||missing.StartHz!=0||missing.SpanHz!=3000||missing.FrequencyHz.HasValue)
+            throw new Exception("AUDIO FAIL missing CAT frequency should retain an audio axis without a false marker");
+        state.Vfo="2";
+        if(new AudioSpectrumAxis(state).FrequencyHz.HasValue)
+            throw new Exception("AUDIO FAIL unknown active VFO should not invent a frequency marker");
+        w.WriteLine("PASS AUDIO: synthetic 3 kHz axis centers and marks active VFO, independent of mode; missing VFO falls back to audio axis");
     }
     static void TestRfTransportSelection(TextWriter w){
         if(Ft710Rf.ResolveTransport("auto",null)!=null||
             Ft710Rf.ResolveTransport("auto","")!=null||
             Ft710Rf.ResolveTransport("auto","0000")!=null||
+        Ft710Rf.ResolveTransport("auto","0840")!=null||
             Ft710Rf.ResolveTransport("auto","0761")!="usbCdc"||
             Ft710Rf.ResolveTransport("auto","0800")!="ft4222"||
             Ft710Rf.ResolveTransport("ft4222","0761")!="ft4222"||
@@ -124,6 +190,9 @@ public static class CwTests {
     }
     public static void Run(TextWriter w){
         TestRadioIdentification(w);
+        TestAudioFallbackFilter(w);
+        TestAudioSpectrum(w);
+        TestAudioSpectrumAxis(w);
         TestRfTransportSelection(w);
         TestRawRfStream(w);
         TestFramedRfStream(w);

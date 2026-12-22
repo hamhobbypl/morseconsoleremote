@@ -47,6 +47,9 @@ sealed class Host : IDisposable {
     volatile DecodeFrame decodedFrame=new DecodeFrame();
     volatile CwStatus decoderStatus;
     readonly CwDecoder decoder=new CwDecoder();
+    readonly AudioBandPassFilter fallbackFilter=new AudioBandPassFilter(48000,700,300);
+    readonly short[] filteredAudio=new short[960];
+    readonly AudioSpectrumGenerator audioSpectrum=new AudioSpectrumGenerator();
     readonly RemoteServer server;
     readonly Timer maintenance;
     RemoteAudioSender sender;
@@ -111,8 +114,15 @@ sealed class Host : IDisposable {
         } finally {Monitor.Exit(decodeGate);}
     }
     void ConsumeAudio(short[] pcm){
+        bool fallback=AudioFallbackMode.IsActive(rig.RadioId);
+        if(fallback)audioSpectrum.Process(pcm,pcm.Length);
         var stream=Volatile.Read(ref sender);
-        if(stream!=null)stream.Push(pcm,pcm.Length,1);
+        if(stream!=null){
+            if(fallback){
+                fallbackFilter.Process(pcm,filteredAudio,pcm.Length);
+                stream.Push(filteredAudio,filteredAudio.Length,1);
+            }else stream.Push(pcm,pcm.Length,1);
+        }
         decoder.Process(pcm,pcm.Length,1);
     }
     void StopAudio(){
@@ -151,6 +161,7 @@ sealed class Host : IDisposable {
     object Dispatch(RemoteServer source,IPAddress peer,string op,string value) {
         var state=rig.State;
         bool online=rig.Connected&&state!=null;
+        bool supportedRadio=RadioProtocol.IsSupportedId(rig.RadioId);
         if(op=="decoderStatus"){
             return decoderStatus;
         }
@@ -160,18 +171,28 @@ sealed class Host : IDisposable {
                 version=1,online,power=rig.Connected?"on":rig.Standby?"off":"unknown",
                 busy=rig.PowerPending||rig.Busy,allowPower=config.allowPower,
                 aHz=online?(long?)state.A:null,bHz=online?(long?)state.B:null,
-                vfo=online?(state.Vfo=="0"?"A":"B"):null,
-                breakIn=online&&state.BreakIn>=0?(bool?)(state.BreakIn==1):null,
-                split=online?(bool?)(state.Split=="1"):null,mode=online?state.Mode:null,
-                tx=online?(int?)state.Tx:null,meter=online?(int?)state.Meter:null,
-                filterHz=online?(int?)state.Width:null,rfWatts=online?(int?)rig.PowerSetting:null,
-                spanIndex=online?(int?)state.Span:null,preamp=online?(int?)rig.PreampSetting:null,
-                scopeMode=online?(int?)rig.ScopeModeSetting:null,
-                powerRaw=online?(int?)rig.PowerRaw:null,swrRaw=online?(int?)rig.SwrRaw:null,decoded=frame.Text,
+                vfo=online&&state.Vfo=="0"?"A":online&&state.Vfo=="1"?"B":null,
+                breakIn=supportedRadio&&online&&state.BreakIn>=0?(bool?)(state.BreakIn==1):null,
+                split=supportedRadio&&online?(bool?)(state.Split=="1"):null,mode=supportedRadio&&online?state.Mode:null,
+                tx=supportedRadio&&online?(int?)state.Tx:null,meter=supportedRadio&&online?(int?)state.Meter:null,
+                filterHz=supportedRadio&&online?(int?)state.Width:null,rfWatts=supportedRadio&&online?(int?)rig.PowerSetting:null,
+                spanIndex=supportedRadio&&online?(int?)state.Span:null,preamp=supportedRadio&&online?(int?)rig.PreampSetting:null,
+                scopeMode=supportedRadio&&online?(int?)rig.ScopeModeSetting:null,
+                powerRaw=supportedRadio&&online?(int?)rig.PowerRaw:null,swrRaw=supportedRadio&&online?(int?)rig.SwrRaw:null,decoded=frame.Text,
                 rbnStatus=frame.Status,rbnFresh=frame.Fresh,rbnNear=frame.Near,rbnEnabled=frame.Enabled,rbnMarks=frame.Marks
             };
         }
         if(op=="spectrum"){
+            if(AudioFallbackMode.IsActive(rig.RadioId)){
+                var audioFrame=audioSpectrum.ReadLatest();
+                if(audioFrame==null||rig.Standby||(DateTime.UtcNow-audioFrame.ReceivedUtc).TotalSeconds>=1)return null;
+                var axis=new AudioSpectrumAxis(online?state:null);
+                return new {
+                    startHz=axis.StartHz,spanHz=axis.SpanHz,frequencyHz=axis.FrequencyHz,
+                    nominalSpanHz=axis.SpanHz,spanFromCat=false,receivedUtc=audioFrame.ReceivedUtc.ToString("o"),
+                    mode=-1,source="audio",synthetic=true,axis=axis.Kind,levels=Convert.ToBase64String(audioFrame.Levels)
+                };
+            }
             var frame=rf==null?null:rf.ReadLatest();
             if(frame==null||rig.Standby||(DateTime.UtcNow-frame.Received).TotalSeconds>=1)return null;
             return new {startHz=frame.StartHz,spanHz=frame.SpanHz,frequencyHz=frame.Frequency,
@@ -195,14 +216,15 @@ sealed class Host : IDisposable {
             return new {stopped=true};
         }
         if(op=="power"){
+            if(rig.RadioId=="0840")throw new InvalidOperationException("Power control is unavailable for radio ID 0840.");
             if(!config.allowPower)throw new InvalidOperationException("Remote radio power is disabled.");
             bool on=OnOff(value);
             if(state!=null&&state.Tx!=0)throw new InvalidOperationException("Radio busy.");
             rig.SetPowerState(on);
             return new {queued=true};
         }
-        if(!online||state.Tx!=0||rig.PowerPending)
-            throw new InvalidOperationException("Connect the radio and wait for RX.");
+        if(!online||!supportedRadio||state.Tx!=0||rig.PowerPending)
+            throw new InvalidOperationException("Connect a supported radio and wait for RX.");
         Action<RadioProtocol> command;
         switch(op) {
             case "frequencyA":case "frequencyB":
