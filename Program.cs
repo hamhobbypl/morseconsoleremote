@@ -47,6 +47,9 @@ sealed class Host : IDisposable {
     volatile DecodeFrame decodedFrame=new DecodeFrame();
     volatile CwStatus decoderStatus;
     readonly CwDecoder decoder=new CwDecoder();
+    readonly AudioBandPassFilter fallbackFilter=new AudioBandPassFilter(48000,700,300);
+    readonly short[] filteredAudio=new short[960];
+    readonly AudioSpectrumGenerator audioSpectrum=new AudioSpectrumGenerator();
     readonly RemoteServer server;
     readonly Timer maintenance;
     RemoteAudioSender sender;
@@ -111,8 +114,15 @@ sealed class Host : IDisposable {
         } finally {Monitor.Exit(decodeGate);}
     }
     void ConsumeAudio(short[] pcm){
+        bool fallback=AudioFallbackMode.IsActive(rig.RadioId);
+        if(fallback)audioSpectrum.Process(pcm,pcm.Length);
         var stream=Volatile.Read(ref sender);
-        if(stream!=null)stream.Push(pcm,pcm.Length,1);
+        if(stream!=null){
+            if(fallback){
+                fallbackFilter.Process(pcm,filteredAudio,pcm.Length);
+                stream.Push(filteredAudio,filteredAudio.Length,1);
+            }else stream.Push(pcm,pcm.Length,1);
+        }
         decoder.Process(pcm,pcm.Length,1);
     }
     void StopAudio(){
@@ -172,6 +182,15 @@ sealed class Host : IDisposable {
             };
         }
         if(op=="spectrum"){
+            if(AudioFallbackMode.IsActive(rig.RadioId)){
+                var audioFrame=audioSpectrum.ReadLatest();
+                if(audioFrame==null||rig.Standby||(DateTime.UtcNow-audioFrame.ReceivedUtc).TotalSeconds>=1)return null;
+                return new {
+                    startHz=audioFrame.StartHz,spanHz=audioFrame.SpanHz,frequencyHz=audioFrame.FrequencyHz,
+                    nominalSpanHz=audioFrame.SpanHz,spanFromCat=false,receivedUtc=audioFrame.ReceivedUtc.ToString("o"),
+                    mode=audioFrame.Mode,source="audio",synthetic=true,levels=Convert.ToBase64String(audioFrame.Levels)
+                };
+            }
             var frame=rf==null?null:rf.ReadLatest();
             if(frame==null||rig.Standby||(DateTime.UtcNow-frame.Received).TotalSeconds>=1)return null;
             return new {startHz=frame.StartHz,spanHz=frame.SpanHz,frequencyHz=frame.Frequency,

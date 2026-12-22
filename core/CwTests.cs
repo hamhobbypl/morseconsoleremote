@@ -61,6 +61,36 @@ public static class CwTests {
         if(!rejected||RadioProfile.All[0].RadioId!="0800")throw new Exception("CAT FAIL unsupported radio ID or FT-710 profile ID");
         w.WriteLine("PASS CAT: accepts IDs 0800 and 0761; FT-710 profile uses ID 0800; rejects unsupported IDs");
     }
+    static double FilterRms(double frequency){
+        const int sampleRate=48000;var input=new short[sampleRate];var output=new short[sampleRate];
+        for(int i=0;i<input.Length;i++)input[i]=(short)Math.Round(12000*Math.Sin(2*Math.PI*frequency*i/sampleRate));
+        new AudioBandPassFilter(sampleRate,700,300).Process(input,output,input.Length);
+        double sum=0;for(int i=sampleRate/4;i<sampleRate;i++)sum+=(double)output[i]*output[i];
+        return Math.Sqrt(sum/(sampleRate*3/4));
+    }
+    static void TestAudioFallbackFilter(TextWriter w){
+        if(!AudioFallbackMode.IsActive(null)||!AudioFallbackMode.IsActive("")||!AudioFallbackMode.IsActive("0000")||
+            AudioFallbackMode.IsActive("0800")||AudioFallbackMode.IsActive("0761"))
+            throw new Exception("AUDIO FAIL fallback radio identity selection");
+        double center=FilterRms(700),lower=FilterRms(550),upper=FilterRms(850),low=FilterRms(300),high=FilterRms(1500);
+        if(center<8000||lower<center*0.60||upper<center*0.60||low>center*0.25||high>center*0.25)
+            throw new Exception("AUDIO FAIL 300 Hz bandpass centered at 700 Hz: "+center+" "+lower+" "+upper+" "+low+" "+high);
+        w.WriteLine("PASS AUDIO: unknown CAT enables fallback and 550–850 Hz bandpass passes 700 Hz while attenuating out-of-band tones");
+    }
+    static void TestAudioSpectrum(TextWriter w){
+        const int sampleRate=48000;var pcm=new short[AudioSpectrumGenerator.FftSampleCount];
+        for(int i=0;i<pcm.Length;i++)pcm[i]=(short)Math.Round(9000*Math.Sin(2*Math.PI*700*i/sampleRate));
+        var generator=new AudioSpectrumGenerator();generator.Process(pcm,pcm.Length);
+        var frame=generator.ReadLatest();
+        if(frame==null||frame.Levels.Length!=850||frame.StartHz!=0||frame.SpanHz!=3000||
+            frame.FrequencyHz!=700||frame.Mode!=-1)
+            throw new Exception("AUDIO FAIL synthetic spectrum axis or audio marker");
+        int peak=Array.IndexOf(frame.Levels,frame.Levels.Max());
+        double peakHz=peak*frame.SpanHz/(double)(frame.Levels.Length-1);
+        if(Math.Abs(peakHz-700)>12||frame.Levels[peak]<150)
+            throw new Exception("AUDIO FAIL spectrum peak for a 700 Hz input tone: "+peakHz+" Hz level "+frame.Levels[peak]);
+        w.WriteLine("PASS AUDIO: full-band audio produces an 850-bin synthetic 0–3000 Hz spectrum with a 700 Hz tone peak");
+    }
     static void TestRfTransportSelection(TextWriter w){
         if(Ft710Rf.ResolveTransport("auto",null)!=null||
             Ft710Rf.ResolveTransport("auto","")!=null||
@@ -124,6 +154,8 @@ public static class CwTests {
     }
     public static void Run(TextWriter w){
         TestRadioIdentification(w);
+        TestAudioFallbackFilter(w);
+        TestAudioSpectrum(w);
         TestRfTransportSelection(w);
         TestRawRfStream(w);
         TestFramedRfStream(w);

@@ -31,6 +31,7 @@ sealed class PiRadio : IDisposable {
             Queue((protocol,cat)=>{
                 try {
                     if(on&&!Connected) {
+                        RadioId=null;
                         RadioId=protocol.PowerOnRig(()=>stopping,Thread.Sleep);
                         Connected=true;Standby=false;
                     } else if(!on&&Connected) {
@@ -57,6 +58,7 @@ sealed class PiRadio : IDisposable {
                             finally {Busy=false;}
                         }
                         if(!Connected&&!Standby&&DateTime.UtcNow>=nextIdentify) {
+                            RadioId=null;
                             try {RadioId=protocol.Identify();Connected=true;}
                             catch(TimeoutException) {}
                             nextIdentify=DateTime.UtcNow.AddSeconds(1);
