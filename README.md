@@ -1,15 +1,26 @@
 [Polski](README.pl.md) · [English](README.md)
 
-# FT-710 server for Raspberry Pi
+# FT-710 / FTDX10 server for Raspberry Pi
 
 Build a standalone radio server using a Raspberry Pi 3 Model B+, Ethernet and Raspberry Pi OS Lite 32-bit (Trixie, armhf). Both services run in the background without a monitor or keyboard.
 
 | Function | Radio connection | What the server does |
 | --- | --- | --- |
-| CAT | USB, CP2105 Enhanced | Reads and controls the radio, including VFO, BK-IN and optional power control |
-| RF spectrum | USB, FT4222 | Returns the latest frame on request. The receiver builds the waterfall from successive frames |
+| CAT | USB, CP2105 Enhanced | Full control for `ID0761;` (FTDX10) and `ID0800;` (FT-710); `ID0840;` supports read-only VFO frequencies |
+| RF spectrum | USB, FT4222 or USB CDC raw SPI | Hardware frames for `0761`/`0800`; clearly marked audio-derived display frames for `0840`, other unsupported IDs or no CAT response |
 | RX audio | USB Audio, ALSA | Captures mono audio at 48 kHz, decodes CW on the Pi and streams Opus or PCM |
 | CW keying | GPIO17 through an isolated interface to KEY | A separate service handles keying commands. RX audio flows in one direction only |
+
+## Behavior by CAT radio ID
+
+| CAT response | Radio support | Audio and spectrum behavior |
+| --- | --- | --- |
+| `ID0761;` | FTDX10; full CAT control | With `rfTransport: "auto"`, selects the RP2040 USB CDC bridge and uses hardware RF frames. Audio is unfiltered. |
+| `ID0800;` | FT-710; full CAT control | With `rfTransport: "auto"`, selects FT4222 and uses hardware RF frames. Audio is unfiltered. |
+| `ID0840;` | Read-only CAT: `FA;`, `FB;` and `VS;` provide VFO frequencies; other radio controls are unavailable. | Uses the audio fallback: `audioStart` is filtered to 550–850 Hz (300 Hz wide, centered at 700 Hz). Full-band audio produces a marked synthetic 3 kHz spectrum centered on the active VFO, regardless of mode. |
+| Any other ID or no CAT response | No VFO readback is available. | Uses the same filtered audio and synthetic spectrum, but with a 0–3000 Hz audio-frequency axis and no tuning marker. |
+
+Audio-derived spectrum frames are display data, not actual RF measurements or IQ samples. The `frequencyHz` field marks the VFO center only when CAT readback is available; otherwise it is null. Explicit `rfTransport` values override automatic hardware selection but do not change the audio-fallback spectrum behavior for unsupported IDs.
 
 ## 1. Prepare the hardware and operating system
 
@@ -53,6 +64,7 @@ ls -l /dev/gpiochip0
 
 - **CAT** — locate the CP2105 Dual UART Bridge (10c4:ea70). The Enhanced interface on the reference station ends in `-if00-port0`. Copy the complete path for your device. The ttyUSB number can change after reboot.
 - **RF** — run `lsusb -d 0403:601c`. The installer adds a udev rule for this FT4222 identifier.
+- **RP2040 RF bridge (optional)** — find its USB CDC serial device under `/dev/serial/by-id/` or `/dev/ttyACM*`. The firmware's default `MODE_DIAG=0` sends framed 4096-byte packets; `MODE_DIAG=2` sends the same SPI bytes without USB frame markers.
 - **Audio** — find the card name and device number in the arecord output. For card Device and device 0, use `plughw:CARD=Device,DEV=0`. Before starting the server, check the input level for five seconds.
 
 ```sh
@@ -98,6 +110,9 @@ Enter the generated token in code, set bind to the Pi’s address and replace ca
   "stopBits": 2,
   "audio": "plughw:CARD=Device,DEV=0",
   "rf": true,
+  "rfTransport": "auto",
+  "rfUsbDevice": "/dev/ttyACM0",
+  "rfUsbBaud": 1000000,
   "rbnConfig": "rbn.cfg",
   "keyerConfig": "keyer.json",
   "allowPower": true
@@ -105,8 +120,10 @@ Enter the generated token in code, set bind to the Pi’s address and replace ca
 ```
 
 - An empty code prevents startup. The address 127.0.0.1 only accepts local connections. The bind address must belong to the Pi.
-- rf enables the FT4222. allowPower lets anyone with the token turn the radio on and off. Both options default to false in the supplied template. Remote power-on requires DC power and an available USB/CAT interface in standby.
+- rf enables the selected RF transport. `rfTransport` defaults to `auto`; see the radio ID table above for automatic selection and audio fallback. Set `ft4222`, `usbCdc`, or `rawUsb` explicitly to override automatic hardware selection. allowPower lets anyone with the token turn the radio on and off. Both `rf` and `allowPower` default to false in the supplied template. Remote power-on requires DC power and an available USB/CAT interface in standby.
+- For the RP2040 USB CDC bridge, use `rfUsbDevice` for its serial device. With firmware `MODE_DIAG=0`, keep `INJECT_MARKER=1`; the app assembles the framed 4096-byte packets. CDC opens at the configured `rfUsbBaud` (default 1000000) with DTR/RTS asserted. For firmware `MODE_DIAG=2`, choose `rawUsb`; the app resynchronizes using the original 16 zero bytes at the end of each 4096-byte SPI transfer.
 - The server provides one audio stream on request. Each audioStart replaces the previous stream. Use Opus for limited bandwidth or PCM for comparison.
+- See the radio ID table above for the fallback audio filter and synthetic spectrum axis.
 
 ## 6. Station callsign and RBN
 

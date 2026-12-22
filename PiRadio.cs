@@ -14,6 +14,7 @@ sealed class PiRadio : IDisposable {
     public volatile bool Connected,Standby,Busy,PowerPending;
     public volatile int PowerSetting=-1,PreampSetting=-1,ScopeModeSetting=-1,PowerRaw=-1,SwrRaw=-1;
     public volatile RadioState State;
+    public volatile string RadioId;
     public PiRadio(string port,int baud,int stopBits) {
         this.port=port;this.baud=baud;this.stopBits=stopBits;
         worker=new Thread(Run){IsBackground=true,Name="FT-710 CAT"};
@@ -30,7 +31,8 @@ sealed class PiRadio : IDisposable {
             Queue((protocol,cat)=>{
                 try {
                     if(on&&!Connected) {
-                        protocol.PowerOnRig(()=>stopping,Thread.Sleep);
+                        RadioId=null;
+                        RadioId=protocol.PowerOnRig(()=>stopping,Thread.Sleep);
                         Connected=true;Standby=false;
                     } else if(!on&&Connected) {
                         protocol.PowerOffRig();
@@ -56,24 +58,28 @@ sealed class PiRadio : IDisposable {
                             finally {Busy=false;}
                         }
                         if(!Connected&&!Standby&&DateTime.UtcNow>=nextIdentify) {
-                            try {protocol.Identify();Connected=true;}
+                            RadioId=null;
+                            try {RadioId=protocol.Identify();Connected=true;}
                             catch(TimeoutException) {}
                             nextIdentify=DateTime.UtcNow.AddSeconds(1);
                         }
                         if(Connected) {
                             try {
-                                var current=protocol.Snapshot();
-                                if(current.Tx==0&&DateTime.UtcNow>=nextSettings) {
-                                    PowerSetting=ReadOptional(protocol.ReadPower);
-                                    PreampSetting=ReadOptional(protocol.ReadPreamp);
-                                    ScopeModeSetting=ReadOptional(protocol.ReadScopeMode);
-                                    nextSettings=DateTime.UtcNow.AddMilliseconds(1500);
+                                bool supported=RadioProtocol.IsSupportedId(RadioId);
+                                var current=supported?protocol.Snapshot():protocol.SnapshotVfo();
+                                if(supported){
+                                    if(current.Tx==0&&DateTime.UtcNow>=nextSettings) {
+                                        PowerSetting=ReadOptional(protocol.ReadPower);
+                                        PreampSetting=ReadOptional(protocol.ReadPreamp);
+                                        ScopeModeSetting=ReadOptional(protocol.ReadScopeMode);
+                                        nextSettings=DateTime.UtcNow.AddMilliseconds(1500);
+                                    }
+                                    if(current.Tx!=0) {
+                                        PowerRaw=ReadOptional(()=>ReadMeter(cat,5));
+                                        SwrRaw=ReadOptional(()=>ReadMeter(cat,6));
+                                    }
+                                    if(current.Tx==0)current.BreakIn=ReadOptional(protocol.ReadBreakIn);
                                 }
-                                if(current.Tx!=0) {
-                                    PowerRaw=ReadOptional(()=>ReadMeter(cat,5));
-                                    SwrRaw=ReadOptional(()=>ReadMeter(cat,6));
-                                }
-                                if(current.Tx==0)current.BreakIn=ReadOptional(protocol.ReadBreakIn);
                                 State=current;
                             } catch(TimeoutException) {Connected=false;State=null;}
                         }

@@ -11,7 +11,8 @@ namespace FT710Local {
 sealed class Config {
     public string bind="127.0.0.1", code="", cat="/dev/ttyUSB0", audio="plughw:CARD=CODEC,DEV=0";
     public int port=53711,baud=38400,stopBits=2;
-    public string rbnConfig="rbn.cfg", keyerConfig="keyer.json";
+    public string rbnConfig="rbn.cfg", keyerConfig="keyer.json",rfTransport="auto",rfUsbDevice="/dev/ttyACM0";
+    public int rfUsbBaud=1000000;
     public bool allowPower=false,rf=true;
 }
 sealed class Host : IDisposable {
@@ -46,6 +47,9 @@ sealed class Host : IDisposable {
     volatile DecodeFrame decodedFrame=new DecodeFrame();
     volatile CwStatus decoderStatus;
     readonly CwDecoder decoder=new CwDecoder();
+    readonly AudioBandPassFilter fallbackFilter=new AudioBandPassFilter(48000,700,300);
+    readonly short[] filteredAudio=new short[960];
+    readonly AudioSpectrumGenerator audioSpectrum=new AudioSpectrumGenerator();
     readonly RemoteServer server;
     readonly Timer maintenance;
     RemoteAudioSender sender;
@@ -60,7 +64,7 @@ sealed class Host : IDisposable {
                 var call=File.ReadAllText(config.rbnConfig).Trim().ToUpperInvariant();
                 if(call.Length>0)rbn=new RbnClient(call);
             }
-            if(config.rf){rf=new Ft710Rf();rf.Enable(true);}
+            if(config.rf){rf=new Ft710Rf(config.rfTransport,config.rfUsbDevice,config.rfUsbBaud);rf.Enable(true);}
             audio=new PiAudio(config.audio,ConsumeAudio);
             maintenance=new Timer(UpdateCapture,null,0,100);
             server=new RemoteServer(IPAddress.Parse(config.bind),config.port,config.code,Dispatch);
@@ -71,9 +75,11 @@ sealed class Host : IDisposable {
         var state=rig.State;
         bool rx=state!=null&&state.Tx==0;
         if(rf!=null){
+            rf.SetRadioId(rig.RadioId);
             rf.PauseForTx(rig.Standby||rig.PowerPending||state!=null&&state.Tx!=0);
-            if(rx&&state.Vfo=="0")rf.SetCatScopeHint(state.Span,state.A);
-            else rf.SetCatScopeHint(-1,0);
+            if(rx&&(state.Vfo=="0"||rf.ActiveTransport!="ft4222"&&state.Vfo=="1"))
+                rf.SetCatScopeHint(state.Span,state.Vfo=="0"?state.A:state.B,rig.ScopeModeSetting);
+            else rf.SetCatScopeHint(-1,0,-1);
         }
         decoder.SetActive(state==null?!rig.Standby:rx&&(state.Mode=="3"||state.Mode=="7"));
         if(!Monitor.TryEnter(decodeGate))return;
@@ -108,8 +114,15 @@ sealed class Host : IDisposable {
         } finally {Monitor.Exit(decodeGate);}
     }
     void ConsumeAudio(short[] pcm){
+        bool fallback=AudioFallbackMode.IsActive(rig.RadioId);
+        if(fallback)audioSpectrum.Process(pcm,pcm.Length);
         var stream=Volatile.Read(ref sender);
-        if(stream!=null)stream.Push(pcm,pcm.Length,1);
+        if(stream!=null){
+            if(fallback){
+                fallbackFilter.Process(pcm,filteredAudio,pcm.Length);
+                stream.Push(filteredAudio,filteredAudio.Length,1);
+            }else stream.Push(pcm,pcm.Length,1);
+        }
         decoder.Process(pcm,pcm.Length,1);
     }
     void StopAudio(){
@@ -148,6 +161,7 @@ sealed class Host : IDisposable {
     object Dispatch(RemoteServer source,IPAddress peer,string op,string value) {
         var state=rig.State;
         bool online=rig.Connected&&state!=null;
+        bool supportedRadio=RadioProtocol.IsSupportedId(rig.RadioId);
         if(op=="decoderStatus"){
             return decoderStatus;
         }
@@ -157,18 +171,28 @@ sealed class Host : IDisposable {
                 version=1,online,power=rig.Connected?"on":rig.Standby?"off":"unknown",
                 busy=rig.PowerPending||rig.Busy,allowPower=config.allowPower,
                 aHz=online?(long?)state.A:null,bHz=online?(long?)state.B:null,
-                vfo=online?(state.Vfo=="0"?"A":"B"):null,
-                breakIn=online&&state.BreakIn>=0?(bool?)(state.BreakIn==1):null,
-                split=online?(bool?)(state.Split=="1"):null,mode=online?state.Mode:null,
-                tx=online?(int?)state.Tx:null,meter=online?(int?)state.Meter:null,
-                filterHz=online?(int?)state.Width:null,rfWatts=online?(int?)rig.PowerSetting:null,
-                spanIndex=online?(int?)state.Span:null,preamp=online?(int?)rig.PreampSetting:null,
-                scopeMode=online?(int?)rig.ScopeModeSetting:null,
-                powerRaw=online?(int?)rig.PowerRaw:null,swrRaw=online?(int?)rig.SwrRaw:null,decoded=frame.Text,
+                vfo=online&&state.Vfo=="0"?"A":online&&state.Vfo=="1"?"B":null,
+                breakIn=supportedRadio&&online&&state.BreakIn>=0?(bool?)(state.BreakIn==1):null,
+                split=supportedRadio&&online?(bool?)(state.Split=="1"):null,mode=supportedRadio&&online?state.Mode:null,
+                tx=supportedRadio&&online?(int?)state.Tx:null,meter=supportedRadio&&online?(int?)state.Meter:null,
+                filterHz=supportedRadio&&online?(int?)state.Width:null,rfWatts=supportedRadio&&online?(int?)rig.PowerSetting:null,
+                spanIndex=supportedRadio&&online?(int?)state.Span:null,preamp=supportedRadio&&online?(int?)rig.PreampSetting:null,
+                scopeMode=supportedRadio&&online?(int?)rig.ScopeModeSetting:null,
+                powerRaw=supportedRadio&&online?(int?)rig.PowerRaw:null,swrRaw=supportedRadio&&online?(int?)rig.SwrRaw:null,decoded=frame.Text,
                 rbnStatus=frame.Status,rbnFresh=frame.Fresh,rbnNear=frame.Near,rbnEnabled=frame.Enabled,rbnMarks=frame.Marks
             };
         }
         if(op=="spectrum"){
+            if(AudioFallbackMode.IsActive(rig.RadioId)){
+                var audioFrame=audioSpectrum.ReadLatest();
+                if(audioFrame==null||rig.Standby||(DateTime.UtcNow-audioFrame.ReceivedUtc).TotalSeconds>=1)return null;
+                var axis=new AudioSpectrumAxis(online?state:null);
+                return new {
+                    startHz=axis.StartHz,spanHz=axis.SpanHz,frequencyHz=axis.FrequencyHz,
+                    nominalSpanHz=axis.SpanHz,spanFromCat=false,receivedUtc=audioFrame.ReceivedUtc.ToString("o"),
+                    mode=-1,source="audio",synthetic=true,axis=axis.Kind,levels=Convert.ToBase64String(audioFrame.Levels)
+                };
+            }
             var frame=rf==null?null:rf.ReadLatest();
             if(frame==null||rig.Standby||(DateTime.UtcNow-frame.Received).TotalSeconds>=1)return null;
             return new {startHz=frame.StartHz,spanHz=frame.SpanHz,frequencyHz=frame.Frequency,
@@ -192,14 +216,15 @@ sealed class Host : IDisposable {
             return new {stopped=true};
         }
         if(op=="power"){
+            if(rig.RadioId=="0840")throw new InvalidOperationException("Power control is unavailable for radio ID 0840.");
             if(!config.allowPower)throw new InvalidOperationException("Remote radio power is disabled.");
             bool on=OnOff(value);
             if(state!=null&&state.Tx!=0)throw new InvalidOperationException("Radio busy.");
             rig.SetPowerState(on);
             return new {queued=true};
         }
-        if(!online||state.Tx!=0||rig.PowerPending)
-            throw new InvalidOperationException("Connect the radio and wait for RX.");
+        if(!online||!supportedRadio||state.Tx!=0||rig.PowerPending)
+            throw new InvalidOperationException("Connect a supported radio and wait for RX.");
         Action<RadioProtocol> command;
         switch(op) {
             case "frequencyA":case "frequencyB":
@@ -282,6 +307,11 @@ static class Program {
                 !Regex.IsMatch(config.audio??"",@"\A[A-Za-z0-9_:,=.\-]+\z")||
                 string.IsNullOrWhiteSpace(config.cat)||config.baud<=0||(config.stopBits!=1&&config.stopBits!=2))
                 throw new ArgumentException("Invalid remote.json. Check pairing code, ports and devices.");
+            if(config.rfTransport!="auto"&&config.rfTransport!="ft4222"&&config.rfTransport!="usbCdc"&&config.rfTransport!="rawUsb")
+                throw new ArgumentException("rfTransport must be auto, ft4222, usbCdc, or rawUsb.");
+            if(config.rf&&config.rfTransport!="ft4222"&&
+                (string.IsNullOrWhiteSpace(config.rfUsbDevice)||config.rfUsbBaud<1200||config.rfUsbBaud>4000000))
+                throw new ArgumentException("USB CDC RF requires a device path and baud rate from 1200 to 4000000.");
             if(!string.IsNullOrWhiteSpace(config.rbnConfig)&&!Path.IsPathRooted(config.rbnConfig))
                 config.rbnConfig=Path.Combine(Path.GetDirectoryName(Path.GetFullPath(args[0])),config.rbnConfig);
             if(!string.IsNullOrWhiteSpace(config.keyerConfig)&&!Path.IsPathRooted(config.keyerConfig))
