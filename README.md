@@ -6,7 +6,7 @@ Build a standalone radio server using a Raspberry Pi 3 Model B+, Ethernet and Ra
 
 | Function | Radio connection | What the server does |
 | --- | --- | --- |
-| CAT | USB, CP2105 Enhanced | Accepts `ID0761;` (FTDX10) and `ID0800;` (FT-710); reads and controls the radio, including VFO, BK-IN and optional power control |
+| CAT | USB, CP2105 Enhanced | Full control for `ID0761;` (FTDX10) and `ID0800;` (FT-710); `ID0840;` is read-only for VFO frequencies |
 | RF spectrum | USB, FT4222 or USB CDC raw SPI | Returns the latest frame on request. If CAT cannot identify a supported radio, the server instead provides clearly marked audio-derived display frames |
 | RX audio | USB Audio, ALSA | Captures mono audio at 48 kHz, decodes CW on the Pi and streams Opus or PCM |
 | CW keying | GPIO17 through an isolated interface to KEY | A separate service handles keying commands. RX audio flows in one direction only |
@@ -112,7 +112,7 @@ Enter the generated token in code, set bind to the Pi’s address and replace ca
 - rf enables the selected RF transport. `rfTransport` defaults to `auto`: ID `0761` (FTDX10) selects the RP2040 USB CDC bridge, and ID `0800` (FT-710) selects FT4222. Set `ft4222`, `usbCdc`, or `rawUsb` explicitly to override auto-selection. allowPower lets anyone with the token turn the radio on and off. Both `rf` and `allowPower` default to false in the supplied template. Remote power-on requires DC power and an available USB/CAT interface in standby.
 - For the RP2040 USB CDC bridge, use `rfUsbDevice` for its serial device. With firmware `MODE_DIAG=0`, keep `INJECT_MARKER=1`; the app assembles the framed 4096-byte packets. CDC opens at the configured `rfUsbBaud` (default 1000000) with DTR/RTS asserted. For firmware `MODE_DIAG=2`, choose `rawUsb`; the app resynchronizes using the original 16 zero bytes at the end of each 4096-byte SPI transfer.
 - The server provides one audio stream on request. Each audioStart replaces the previous stream. Use Opus for limited bandwidth or PCM for comparison.
-- When CAT has not identified radio ID `0800` or `0761`, audioStart sends a 300 Hz bandpass from 550–850 Hz (centered at 700 Hz). The `spectrum` operation supplies a full-band 0–3000 Hz audio-derived frame for display; these frames are not RF/IQ measurements.
+- When CAT does not identify `0800` or `0761` (including ID `0840`), audioStart sends a 300 Hz bandpass from 550–850 Hz (centered at 700 Hz). The `spectrum` operation supplies a full-band audio-derived frame for display. If CAT reads the active VFO, the synthetic 3 kHz axis is centered on that frequency; otherwise it falls back to a 0–3000 Hz audio axis with no tuning marker. These are display frames, not RF/IQ measurements.
 
 ## 6. Station callsign and RBN
 

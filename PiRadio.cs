@@ -65,18 +65,21 @@ sealed class PiRadio : IDisposable {
                         }
                         if(Connected) {
                             try {
-                                var current=protocol.Snapshot();
-                                if(current.Tx==0&&DateTime.UtcNow>=nextSettings) {
-                                    PowerSetting=ReadOptional(protocol.ReadPower);
-                                    PreampSetting=ReadOptional(protocol.ReadPreamp);
-                                    ScopeModeSetting=ReadOptional(protocol.ReadScopeMode);
-                                    nextSettings=DateTime.UtcNow.AddMilliseconds(1500);
+                                bool supported=RadioProtocol.IsSupportedId(RadioId);
+                                var current=supported?protocol.Snapshot():protocol.SnapshotVfo();
+                                if(supported){
+                                    if(current.Tx==0&&DateTime.UtcNow>=nextSettings) {
+                                        PowerSetting=ReadOptional(protocol.ReadPower);
+                                        PreampSetting=ReadOptional(protocol.ReadPreamp);
+                                        ScopeModeSetting=ReadOptional(protocol.ReadScopeMode);
+                                        nextSettings=DateTime.UtcNow.AddMilliseconds(1500);
+                                    }
+                                    if(current.Tx!=0) {
+                                        PowerRaw=ReadOptional(()=>ReadMeter(cat,5));
+                                        SwrRaw=ReadOptional(()=>ReadMeter(cat,6));
+                                    }
+                                    if(current.Tx==0)current.BreakIn=ReadOptional(protocol.ReadBreakIn);
                                 }
-                                if(current.Tx!=0) {
-                                    PowerRaw=ReadOptional(()=>ReadMeter(cat,5));
-                                    SwrRaw=ReadOptional(()=>ReadMeter(cat,6));
-                                }
-                                if(current.Tx==0)current.BreakIn=ReadOptional(protocol.ReadBreakIn);
                                 State=current;
                             } catch(TimeoutException) {Connected=false;State=null;}
                         }

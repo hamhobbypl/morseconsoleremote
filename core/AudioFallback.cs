@@ -36,10 +36,31 @@ public sealed class AudioBandPassFilter {
 
 public sealed class AudioSpectrumFrame {
     public readonly byte[] Levels;
-    public readonly long StartHz=0,SpanHz=3000,FrequencyHz=700;
-    public readonly int Mode=-1;
     public readonly DateTime ReceivedUtc=DateTime.UtcNow;
     internal AudioSpectrumFrame(byte[] levels){Levels=levels;}
+}
+
+public sealed class AudioSpectrumAxis {
+    public readonly long StartHz,SpanHz=3000;
+    public readonly long? FrequencyHz;
+    public readonly string Kind;
+
+    public AudioSpectrumAxis(RadioState state){
+        long? center=null;
+        if(state!=null){
+            if(state.Vfo=="0"&&state.A>0)center=state.A;
+            else if(state.Vfo=="1"&&state.B>0)center=state.B;
+        }
+        if(center.HasValue){
+            StartHz=center.Value-SpanHz/2;
+            FrequencyHz=center;
+            Kind="rf-synthetic";
+        }else{
+            StartHz=0;
+            FrequencyHz=null;
+            Kind="audio";
+        }
+    }
 }
 
 public sealed class AudioSpectrumGenerator {
