@@ -2,6 +2,7 @@
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading;
 
 namespace FT710Local {
 public static class CwTests {
@@ -57,16 +58,34 @@ public static class CwTests {
         bool rejected=false;
         try{new RadioProtocol(new IdentificationCat("ID0000;"),RadioProfile.All[0],0).Identify();}
         catch(IOException){rejected=true;}
-        if(!rejected)throw new Exception("CAT FAIL unsupported radio ID was accepted");
-        w.WriteLine("PASS CAT: accepts IDs 0800 and 0761; rejects unsupported IDs");
+        if(!rejected||RadioProfile.All[0].RadioId!="0800")throw new Exception("CAT FAIL unsupported radio ID or FT-710 profile ID");
+        w.WriteLine("PASS CAT: accepts IDs 0800 and 0761; FT-710 profile uses ID 0800; rejects unsupported IDs");
     }
     static void TestRfTransportSelection(TextWriter w){
-        if(Ft710Rf.ResolveTransport("auto","0800")!="usbCdc"||
-            Ft710Rf.ResolveTransport("auto","0761")!="ft4222"||
-            Ft710Rf.ResolveTransport("ft4222","0800")!="ft4222"||
+        if(Ft710Rf.ResolveTransport("auto",null)!=null||
+            Ft710Rf.ResolveTransport("auto","")!=null||
+            Ft710Rf.ResolveTransport("auto","0000")!=null||
+            Ft710Rf.ResolveTransport("auto","0761")!="usbCdc"||
+            Ft710Rf.ResolveTransport("auto","0800")!="ft4222"||
+            Ft710Rf.ResolveTransport("ft4222","0761")!="ft4222"||
+            Ft710Rf.ResolveTransport("usbCdc","0800")!="usbCdc"||
             Ft710Rf.ResolveTransport("rawUsb","0761")!="rawUsb")
             throw new Exception("RF FAIL radio-ID transport selection or explicit override");
-        w.WriteLine("PASS RF: auto routes ID 0800 to USB CDC and ID 0761 to FT4222; explicit transports override");
+        using(var waiting=new Ft710Rf("auto","/unused",0)){
+            waiting.Enable(true);
+            for(int i=0;i<100&&waiting.Status!="Waiting for CAT radio ID...";i++)Thread.Sleep(10);
+            waiting.SetRadioId(null);waiting.SetRadioId("0000");
+            if(waiting.ActiveTransport!=null||waiting.Status!="Waiting for CAT radio ID...")
+                throw new Exception("RF FAIL auto started a transport before CAT identified a supported radio");
+        }
+        foreach(string[] selection in new[]{new[]{"0761","usbCdc"},new[]{"0800","ft4222"}}){
+            using(var radio=new Ft710Rf("auto","/unused",0)){
+                radio.SetRadioId(selection[0]);
+                if(radio.ActiveTransport!=selection[1])
+                    throw new Exception("RF FAIL auto selection for radio ID "+selection[0]);
+            }
+        }
+        w.WriteLine("PASS RF: auto waits for a supported CAT ID, selects USB CDC for 0761 and FT4222 for 0800; explicit transports override");
     }
     static byte[] BuildRfPacket(bool zeroTrailer,bool fourByteFrequency=false,int spanCode=4){
         var packet=new byte[4096];packet[2917]=4;packet[2932]=(byte)spanCode;

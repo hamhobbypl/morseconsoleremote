@@ -122,15 +122,20 @@ public sealed class Ft710Rf : IDisposable {
     public void SetCatScopeHint(int span,long frequency,int mode){catHint=span>=0&&span<10&&frequency>=30000&&frequency<=75000000?new CatScopeHint{Span=span,Frequency=frequency,Mode=mode,At=DateTime.UtcNow}:null;}
     volatile bool enabled,stopped,tx;RfFrame latest;string status="RF inactive";long version;
     static void Log(string text){DeviceDiagnostics.Write("rf-diagnostics.log",text);}public static int NextDivider(int divider){return divider>=6||divider<3?3:divider+1;}
-    public Ft710Rf(string transport,string device,int baud){rfTransport=transport;activeTransport=transport=="auto"?"ft4222":transport;rawUsbDevice=device;rawUsbBaud=baud;Log("START version="+typeof(Ft710Rf).Assembly.GetName().Version+" OS="+Environment.OSVersion+" culture="+System.Globalization.CultureInfo.CurrentCulture.Name+" source="+transport+" savedDivider="+ReadDivider());worker=new Thread(Run){IsBackground=true,Name="710 RF spectrum"};worker.Start();}
-    internal static string ResolveTransport(string configured,string radioId){if(configured!="auto")return configured;return radioId=="0800"?"usbCdc":"ft4222";}
+    public Ft710Rf(string transport,string device,int baud){rfTransport=transport;activeTransport=ResolveTransport(transport,null);rawUsbDevice=device;rawUsbBaud=baud;Log("START version="+typeof(Ft710Rf).Assembly.GetName().Version+" OS="+Environment.OSVersion+" culture="+System.Globalization.CultureInfo.CurrentCulture.Name+" source="+transport+" savedDivider="+ReadDivider());worker=new Thread(Run){IsBackground=true,Name="710 RF spectrum"};worker.Start();}
+    internal static string ResolveTransport(string configured,string radioId){
+        if(configured!="auto")return configured;
+        if(radioId=="0761")return "usbCdc";
+        if(radioId=="0800")return "ft4222";
+        return null;
+    }
     public void SetRadioId(string radioId){
         string selected=ResolveTransport(rfTransport,radioId);
         lock(gate){
             if(stopped||selected==activeTransport)return;
-            activeTransport=selected;latest=null;version++;status="Switching RF to "+selected;wake.Set();
+            activeTransport=selected;latest=null;version++;status=selected==null?"Waiting for CAT radio ID...":"Switching RF to "+selected;wake.Set();
         }
-        Log("TRANSPORT radioId="+radioId+" source="+selected);
+        Log("TRANSPORT radioId="+radioId+" source="+(selected??"waiting"));
     }
     public void Enable(bool value){lock(gate){if(stopped)return;enabled=value;if(!value){latest=null;status="RF inactive";}wake.Set();}}
     public void PauseForTx(bool value){tx=value;}
@@ -147,6 +152,7 @@ public sealed class Ft710Rf : IDisposable {
     void Run(){
         try{while(!stopped){
             string transport=activeTransport;
+            if(transport==null){State(enabled?"Waiting for CAT radio ID...":"RF inactive");wake.WaitOne();continue;}
             if(transport=="rawUsb"||transport=="usbCdc")RunUsbCdc(transport);else RunFt4222();
         }}finally{lock(gate){stopped=true;enabled=false;wake.Dispose();}}
     }
