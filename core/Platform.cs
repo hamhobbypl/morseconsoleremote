@@ -7,7 +7,7 @@ public sealed class RadioState {
 }
 static class DeviceDiagnostics {
     public static void Write(string file,string message) {
-        if(message.StartsWith("ERROR")||message.StartsWith("SYNCHRONIZED"))
+        if(message.StartsWith("ERROR")||message.StartsWith("SYNCHRONIZED")||message.StartsWith("USB CDC"))
             Console.Error.WriteLine(message);
     }
 }
