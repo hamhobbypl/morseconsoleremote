@@ -245,7 +245,7 @@ When you report a problem, include this output, the Raspberry Pi model and the r
 | Yaesu | FT-710 | from an FT4222 adapter |
 | Yaesu | FTDX10 | from an RP2040 adapter |
 | Yaesu | FT-891, FT-991, FT-991A, FTDX101D, FTDX101MP | none, spectrum from audio |
-| Icom | IC-705, IC-7300, IC-7300MK2, IC-7610, IC-7760, IC-9700 | from the radio over USB |
+| Icom | IC-705, IC-7300, IC-7300MK2, IC-7610, IC-7760, IC-9700 | from the radio over USB - not tested |
 | Icom | IC-7100, IC-7600, IC-9100 | none, spectrum from audio |
 | Kenwood | TS-480SAT, TS-480HX, TS-590S, TS-590SG, TS-890S | none, spectrum from audio |
 | Elecraft | K3/K3S, K4, KX2, KX3 | none, spectrum from audio |
