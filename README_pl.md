@@ -245,7 +245,7 @@ Zgłaszając problem, dołącz ten wynik, model Raspberry Pi i model radia. Nie 
 | Yaesu | FT-710 | z przystawki FT4222 |
 | Yaesu | FTDX10 | z przystawki RP2040 |
 | Yaesu | FT-891, FT-991, FT-991A, FTDX101D, FTDX101MP | brak, widmo z dźwięku |
-| Icom | IC-705, IC-7300, IC-7300MK2, IC-7610, IC-7760, IC-9700 | z radia przez USB |
+| Icom | IC-705, IC-7300, IC-7300MK2, IC-7610, IC-7760, IC-9700 | z radia przez USB - nie testowane |
 | Icom | IC-7100, IC-7600, IC-9100 | brak, widmo z dźwięku |
 | Kenwood | TS-480SAT, TS-480HX, TS-590S, TS-590SG, TS-890S | brak, widmo z dźwięku |
 | Elecraft | K3/K3S, K4, KX2, KX3 | brak, widmo z dźwięku |
