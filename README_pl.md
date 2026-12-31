@@ -243,7 +243,7 @@ Zgłaszając problem, dołącz ten wynik, model Raspberry Pi i model radia. Nie 
 | Producent | Modele | Widmo RF |
 | --- | --- | --- |
 | Yaesu | FT-710 | z przystawki FT4222 |
-| Yaesu | FTDX10 | z przystawki RP2040 |
+| Yaesu | FTDX10 | z przystawki RP2040 https://github.com/rysiekuk/FTDX10_RP2040_SPI_USB |
 | Yaesu | FT-891, FT-991, FT-991A, FTDX101D, FTDX101MP | brak, widmo z dźwięku |
 | Icom | IC-705, IC-7300, IC-7300MK2, IC-7610, IC-7760, IC-9700 | z radia przez USB - nie testowane |
 | Icom | IC-7100, IC-7600, IC-9100 | brak, widmo z dźwięku |
